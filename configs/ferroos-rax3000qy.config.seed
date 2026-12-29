@@ -1,0 +1,63 @@
+# FerroOS for CMCC RAX3000QY (IPQ5018 + DS35M1GA 128MiB NAND, 48MiB UBI slot)
+# Base: ImmortalWrt 25.12.2 (Linux 6.12.103) pinned commit 4fc16f2985a358bd43bb522e43f05395fcbd6ed5
+# Board port: dzgogo/rax3000q-immortalwrt-ds35m1ga source-bundle/overlay (hash-guarded)
+# User space: Heroicus/FerroOS package/zte/* (zero LuCI, ForgeUI + ferro-apid)
+
+# --- target / device ---
+CONFIG_TARGET_qualcommax=y
+CONFIG_TARGET_qualcommax_ipq50xx=y
+CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_cmcc_rax3000q=y
+CONFIG_TARGET_ROOTFS_SQUASHFS=y
+CONFIG_TARGET_ROOTFS_INITRAMFS=y
+CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
+CONFIG_TARGET_SQUASHFS_XZ=y
+
+# --- zero LuCI: ForgeUI is the only UI (ferro-web serves /www/index.html) ---
+# CONFIG_PACKAGE_luci is not set
+# CONFIG_PACKAGE_luci-base is not set
+# CONFIG_PACKAGE_luci-mod-admin-full is not set
+# CONFIG_PACKAGE_luci-compat is not set
+
+# --- FerroOS user space ---
+CONFIG_PACKAGE_zte-core=y
+CONFIG_PACKAGE_ferro-web=y
+CONFIG_PACKAGE_ferro-ipsec-gw=y
+CONFIG_PACKAGE_ddns-scripts-alidns=y
+CONFIG_PACKAGE_uhttpd=y
+CONFIG_PACKAGE_usign=y
+CONFIG_PACKAGE_socat=y
+
+# --- Wi-Fi: ath11k on IPQ5018 + QCN6122, smallbuffers for 256MiB RAM ---
+CONFIG_PACKAGE_kmod-ath11k-ahb=y
+CONFIG_PACKAGE_kmod-ath11k-smallbuffers=y
+# CONFIG_PACKAGE_kmod-ath11k is not set
+CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122=y
+CONFIG_PACKAGE_ipq-wifi-cmcc_rax3000q=y
+CONFIG_PACKAGE_wpad-openssl=y
+# CONFIG_PACKAGE_wpad-basic-mbedtls is not set
+# CONFIG_PACKAGE_wpad-basic-wolfssl is not set
+# CONFIG_PACKAGE_wpad-basic-openssl is not set
+# CONFIG_PACKAGE_wpad-mini is not set
+# CONFIG_PACKAGE_wpad-mbedtls is not set
+
+# --- runtime pieces already validated on this board ---
+CONFIG_PACKAGE_dnsmasq-full=y
+# CONFIG_PACKAGE_dnsmasq is not set
+CONFIG_PACKAGE_dnsmasq_full_nftset=y
+CONFIG_PACKAGE_bash=y
+CONFIG_PACKAGE_curl=y
+CONFIG_PACKAGE_ca-bundle=y
+CONFIG_PACKAGE_ip-full=y
+CONFIG_PACKAGE_kmod-tun=y
+CONFIG_PACKAGE_kmod-inet-diag=y
+CONFIG_PACKAGE_kmod-nft-tproxy=y
+# --- zram swap: 256MiB RAM + Rust daemon, compress idle pages instead of swapping ---
+CONFIG_PACKAGE_zram-swap=y
+# CONFIG_ALL_KMODS is not set
+
+# --- version stamps ---
+CONFIG_VERSIONOPT=y
+# CONFIG_VERSION_FILENAMES is not set
+# CONFIG_VERSION_CODE_FILENAMES is not set
+CONFIG_VERSION_NUMBER="25.12.2-rax-qy-ferroos"
+CONFIG_VERSION_CODE="ferroos-rax3000qy"
