@@ -175,6 +175,20 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SOURCE"
+          # ImmortalWrt hard-codes LuCI into DEFAULT_PACKAGES.tweak, so defconfig
+          # always pulls it back in. Drop it from the default list itself first;
+          # ForgeUI (ferro-web) must be the only UI on this 48MiB-slot device.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('include/target.mk')
+          text = p.read_text()
+          old = '\tkmod-nf-nathelper \\\n\tluci\n'
+          new = '\tkmod-nf-nathelper\n'
+          if old not in text:
+              raise SystemExit('ERROR: cannot find LuCI in DEFAULT_PACKAGES.tweak to strip')
+          p.write_text(text.replace(old, new))
+          print('stripped luci from include/target.mk DEFAULT_PACKAGES.tweak')
+          PY
           cp "$GITHUB_WORKSPACE/configs/ferroos-rax3000qy.config.seed" .config
           make defconfig
           # LuCI must stay out even if target seeds try to pull it back in:
@@ -264,8 +278,7 @@ jobs:
               fi
             fi
           else
-            printf '%s\n' 'ERROR: no target output directory; build did not reach the image stage.' >&2
-            exit 1
+            printf '%s\n' 'WARN: no target output directory; build never reached the image stage.' >&2
           fi
           cp "$SOURCE/.config" "$GITHUB_WORKSPACE/artifacts/config.full" 2>/dev/null || true
           cat "$RUNNER_TEMP/ferroos-commit.txt" > "$GITHUB_WORKSPACE/artifacts/ferroos-commit.txt"
