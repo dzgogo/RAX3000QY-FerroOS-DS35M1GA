@@ -1,0 +1,283 @@
+name: FerroOS-RAX3000QY
+
+# Builds a FerroOS user space (ForgeUI + ferro-apid, zero LuCI) for the
+# CMCC RAX3000QY (IPQ5018 + DS35M1GA NAND) on top of a pinned ImmortalWrt
+# 25.12.2 tree, reusing the validated board port from
+# dzgogo/rax3000q-immortalwrt-ds35m1ga (hash-guarded overlay).
+#
+# Nothing is flashed and no Release is published: this workflow only builds
+# and uploads artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ferroos_ref:
+        description: "FerroOS ref (branch / tag / commit SHA)"
+        required: true
+        default: "main"
+      jobs:
+        description: "Parallel make jobs"
+        required: true
+        default: "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ferroos-rax3000qy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMMORTAL_REPO: https://github.com/immortalwrt/immortalwrt.git
+  IMMORTAL_COMMIT: 4fc16f2985a358bd43bb522e43f05395fcbd6ed5
+  RAX_REPO: https://github.com/dzgogo/rax3000q-immortalwrt-ds35m1ga.git
+  RAX_REF: RAX3000QY-Immortalwrt-Passwall
+  FERRO_REPO: https://github.com/Heroicus/FerroOS.git
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout build recipe
+        uses: actions/checkout@v4
+
+      - name: Reclaim disposable runner disk space
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup \
+            /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get clean
+          df -h /
+          available_kib=$(df -Pk / | awk 'NR == 2 {print $4}')
+          if (( available_kib < 25 * 1024 * 1024 )); then
+            printf '%s\n' 'ERROR: less than 25 GiB free; refusing a disk-starved build.' >&2
+            exit 1
+          fi
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev python3 python3-setuptools \
+            rsync unzip zlib1g-dev file wget curl ca-certificates patch perl time \
+            squashfs-tools u-boot-tools swig subversion libelf-dev libpython3-dev \
+            libyaml-dev device-tree-compiler bzip2 xz-utils zstd jq
+
+      - name: Install Rust toolchain (aarch64 musl target for ferro-apid)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Clone pinned ImmortalWrt base
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          mkdir -p "$SOURCE"
+          git -C "$SOURCE" init -q
+          git -C "$SOURCE" remote add origin "$IMMORTAL_REPO"
+          git -C "$SOURCE" -c core.autocrlf=false fetch --depth=1 origin "$IMMORTAL_COMMIT"
+          git -C "$SOURCE" -c core.autocrlf=false checkout -q --detach FETCH_HEAD
+          test "$(git -C "$SOURCE" rev-parse HEAD)" = "$IMMORTAL_COMMIT"
+          printf 'base commit: %s\n' "$(git -C "$SOURCE" rev-parse --short HEAD)"
+
+      - name: Apply validated RAX3000QY board port (hash-guarded overlay)
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --branch "$RAX_REF" "$RAX_REPO" "$RUNNER_TEMP/raxport"
+          cd "$RUNNER_TEMP/raxport"
+          sha256sum --strict -c input.sha256
+          python3 source-bundle/scripts/apply_port.py "$SOURCE"
+          # The port ships a forward-ported ucode Makefile that expects the
+          # 2026-04-24 upstream patch set; keep only the two uloop patches that
+          # still apply, exactly as the upstream build wrapper does.
+          ucode_patches="$SOURCE/package/utils/ucode/patches"
+          if [[ -d "$ucode_patches" ]]; then
+            for stale in "$ucode_patches"/*.patch; do
+              [[ -e "$stale" ]] || continue
+              case "$(basename -- "$stale")" in
+                110-uloop-allow-reusing-the-existing-environment.patch) ;;
+                111-uloop-add-optional-setup-callback-to-process.patch) ;;
+                *) rm -f -- "$stale" ;;
+              esac
+            done
+          fi
+
+      - name: Clone FerroOS and graft its user space into the tree
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+          FERRO_REF: ${{ inputs.ferroos_ref }}
+        run: |
+          set -euo pipefail
+          FERRO="$RUNNER_TEMP/ferroos"
+          mkdir -p "$FERRO"
+          git -C "$FERRO" init -q
+          git -C "$FERRO" remote add origin "$FERRO_REPO"
+          if git -C "$FERRO" fetch --depth=1 origin "$FERRO_REF"; then
+            git -C "$FERRO" checkout -q --detach FETCH_HEAD
+          else
+            printf 'ERROR: cannot fetch FerroOS ref %s\n' "$FERRO_REF" >&2
+            exit 1
+          fi
+          git -C "$FERRO" rev-parse HEAD | tee "$RUNNER_TEMP/ferroos-commit.txt"
+          printf 'FerroOS version: %s\n' "$(cat "$FERRO/package/zte/ferro-web/Makefile" | sed -n 's/^PKG_VERSION:=//p')"
+
+          # ferro-apid is only selectable on whitelisted targets; add ipq50xx.
+          sed -i 's/TARGET_rtl9617c)/TARGET_rtl9617c||TARGET_qualcommax_ipq50xx)/' \
+            "$FERRO/package/zte/zte-core/Makefile"
+          # CI has no warm ~/.cargo cache, so the offline flag must go.
+          sed -i 's/--offline --locked/--locked/' "$FERRO/package/zte/zte-core/Makefile"
+          grep -q 'TARGET_qualcommax_ipq50xx' "$FERRO/package/zte/zte-core/Makefile"
+          ! grep -q -- '--offline' "$FERRO/package/zte/zte-core/Makefile"
+          git -C "$FERRO" diff --stat || true
+
+          mkdir -p "$SOURCE/package/ferroos"
+          for pkg in zte-core zte-rs ferro-web ferro-ipsec-gw ddns-scripts-alidns; do
+            cp -a "$FERRO/package/zte/$pkg" "$SOURCE/package/ferroos/$pkg"
+          done
+          ls -1 "$SOURCE/package/ferroos"
+
+      - name: Update and install feeds
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          cp "$RUNNER_TEMP/raxport/source-bundle/feeds.conf.lock" feeds.conf
+          ./scripts/feeds update -a
+          # Every feed must be pinned as name<url>^<commit>; verify what was checked out.
+          while read -r kind name location; do
+            [[ -n "${kind:-}" ]] || continue
+            [[ "$kind" == 'src-git' ]] || { printf 'ERROR: unexpected feed kind: %s\n' "$kind" >&2; exit 1; }
+            [[ "$location" == *'^'* ]] || { printf 'ERROR: unpinned feed %s\n' "$name" >&2; exit 1; }
+            revision="${location##*^}"
+            actual=$(git -C "feeds/$name" rev-parse HEAD)
+            if [[ "$actual" != "$revision" ]]; then
+              printf 'ERROR: feed %s drifted: %s != %s\n' "$name" "$actual" "$revision" >&2
+              exit 1
+            fi
+            printf 'feed %-10s ok (%s)\n' "$name" "${actual:0:12}"
+          done < feeds.conf
+          ./scripts/feeds install -a
+
+      - name: Configure and assert the FerroOS image profile
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          cp "$GITHUB_WORKSPACE/configs/ferroos-rax3000qy.config.seed" .config
+          make defconfig
+          # LuCI must stay out even if target seeds try to pull it back in:
+          # strip every luci symbol, append explicit "not set", then re-settle.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('.config')
+          lines = [l for l in p.read_text().splitlines() if not l.startswith('CONFIG_PACKAGE_luci')]
+          lines += [
+              '# CONFIG_PACKAGE_luci is not set',
+              '# CONFIG_PACKAGE_luci-base is not set',
+              '# CONFIG_PACKAGE_luci-mod-admin-full is not set',
+              '# CONFIG_PACKAGE_luci-compat is not set',
+          ]
+          p.write_text('\n'.join(lines) + '\n')
+          PY
+          make defconfig
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp .config "$GITHUB_WORKSPACE/artifacts/config.full"
+
+          fail=0
+          require_y() { grep -qx "CONFIG_PACKAGE_$1=y" .config || { printf 'MISSING: CONFIG_PACKAGE_%s=y\n' "$1" >&2; fail=1; }; }
+          require_n() { ! grep -qx "CONFIG_PACKAGE_$1=y" .config || { printf 'UNEXPECTED: CONFIG_PACKAGE_%s=y\n' "$1" >&2; fail=1; }; }
+          require_y zte-core
+          require_y ferro-web
+          require_y ferro-ipsec-gw
+          require_y kmod-ath11k-ahb
+          require_y kmod-ath11k-smallbuffers
+          require_y ath11k-firmware-ipq5018-qcn6122
+          require_y ipq-wifi-cmcc_rax3000q
+          require_n kmod-ath11k
+          require_n luci
+          require_n luci-base
+          grep -qx 'CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_cmcc_rax3000q=y' .config || { printf 'MISSING: device symbol\n' >&2; fail=1; }
+          grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config || { printf 'MISSING: initramfs\n' >&2; fail=1; }
+          (( fail == 0 )) || exit 1
+          grep -E '^CONFIG_PACKAGE_(zte-core|ferro-web|ferro-ipsec-gw|kmod-ath11k)' .config
+
+      - name: Download sources
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          make -j8 download || make -j1 download V=s
+
+      - name: Build FerroOS for RAX3000QY
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          BUILD_ID=$(cat "$RUNNER_TEMP/ferroos-commit.txt")
+          [[ "$BUILD_ID" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          while sleep 300; do
+            date -u; df -h /; tail -n 3 "$GITHUB_WORKSPACE/artifacts/build.log" 2>/dev/null || true
+          done &
+          monitor_pid=$!
+          trap 'kill $monitor_pid 2>/dev/null || true' EXIT
+          make -j1 target/linux/prepare V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/artifacts/build.log"
+          make -j"$JOBS" V=s ZWRT_BUILD_ID="$BUILD_ID" 2>&1 | tee -a "$GITHUB_WORKSPACE/artifacts/build.log"
+
+      - name: Check 48MiB slot budget and collect artifacts
+        if: always()
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          out="$SOURCE/bin/targets/qualcommax/ipq50xx"
+          if [[ -d "$out" ]]; then
+            ls -lh "$out"
+            cp -a "$out"/*.bin "$out"/*.itb "$out"/*.ubi "$out"/*.manifest "$GITHUB_WORKSPACE/artifacts/" 2>/dev/null || true
+            cp -a "$out"/profiles.json "$GITHUB_WORKSPACE/artifacts/" 2>/dev/null || true
+            sys=$(ls "$out"/*squashfs-sysupgrade.bin 2>/dev/null | head -n1 || true)
+            if [[ -n "$sys" ]]; then
+              size=$(stat -c%s "$sys")
+              printf 'sysupgrade image: %s bytes (%.1f MiB)\n' "$size" "$(awk -v s="$size" 'BEGIN{print s/1048576}')"
+              if (( size > 48 * 1024 * 1024 )); then
+                printf '%s\n' 'ERROR: image exceeds the 48MiB UBI slot; trim packages before flashing.' >&2
+                exit 1
+              fi
+            fi
+          else
+            printf '%s\n' 'ERROR: no target output directory; build did not reach the image stage.' >&2
+            exit 1
+          fi
+          cp "$SOURCE/.config" "$GITHUB_WORKSPACE/artifacts/config.full" 2>/dev/null || true
+          cat "$RUNNER_TEMP/ferroos-commit.txt" > "$GITHUB_WORKSPACE/artifacts/ferroos-commit.txt"
+
+      - name: Report disk usage
+        if: always()
+        run: df -h /
+
+      - name: Upload firmware and build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FerroOS-RAX3000QY-${{ github.run_number }}
+          path: artifacts/
+          if-no-files-found: warn
