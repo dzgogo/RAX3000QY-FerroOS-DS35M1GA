@@ -2,15 +2,6 @@
 
 给 **中国移动 CMCC RAX3000QY**（高通 IPQ5018 + QCN6122，128MiB NAND / DS35M1GA，UBI 槽 48MiB）编一份 **FerroOS 用户态**固件。
 
-不是复刻 FerroOS 整棵树，而是照 `dzgogo/rax3000q-immortalwrt-ds35m1ga` 的工程模型做"轻量包装"：
-
-```
-ImmortalWrt 25.12.2（固定 commit）
-  + dzgogo 的板级移植 overlay（哈希校验后定点覆盖，已验证能刷机）
-  + FerroOS 的 package/zte/*（zte-core / ferro-web / ferro-ipsec-gw / ddns-scripts-alidns）
-  = 无 LuCI、只有 ForgeUI 的 RAX3000QY 固件
-```
-
 编译**全部在 GitHub Actions 上跑**，本地不需要 git / gh / WSL / 虚拟机，也不需要 Docker —— 网页上传文件 + 点一次 Run 就行。
 
 ## 一键使用
