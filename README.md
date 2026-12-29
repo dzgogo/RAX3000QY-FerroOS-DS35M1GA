@@ -12,7 +12,7 @@
 3. 打开 **Actions** 标签 → 左侧 `FerroOS-RAX3000QY` → 右侧 **Run workflow**：
    - `ferroos_ref`：留 `main`（也可以是 tag 如 `v6.1.4`，或 40 位 commit SHA）
    - `jobs`：留 `4`（2 核 runner 用 4；想快一点可试 6，内存不够会 OOM）
-4. 等 2～4 小时。产物在 run 页面底部 **Artifacts** → `FerroOS-RAX3000QY-<run号>.zip`。
+4. 等 2～4 小时。产物在 run 页面底部 **Artifacts** → `FerroOS-RAX3000QY-<年月日时分>.zip`，例如 `FerroOS-RAX3000QY-202612291558.zip`（按北京时间命名）。
 
 产物里会有：
 
