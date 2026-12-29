@@ -175,19 +175,20 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SOURCE"
-          # ImmortalWrt hard-codes LuCI into DEFAULT_PACKAGES.tweak, so defconfig
-          # always pulls it back in. Drop it from the default list itself first;
-          # ForgeUI (ferro-web) must be the only UI on this 48MiB-slot device.
+          # ImmortalWrt hard-codes LuCI into DEFAULT_PACKAGES.tweak -- both the
+          # `luci` entry and `default-settings-chn`, whose Makefile carries
+          # DEPENDS:=+luci. Defconfig therefore always re-enables LuCI. Drop both
+          # from the default list itself: ForgeUI (ferro-web) is the only UI here.
           python3 - <<'PY'
           import pathlib
           p = pathlib.Path('include/target.mk')
           text = p.read_text()
-          old = '\tkmod-nf-nathelper \\\n\tluci\n'
-          new = '\tkmod-nf-nathelper\n'
+          old = '\tblock-mount \\\n\tdefault-settings-chn \\\n\tkmod-nf-nathelper \\\n\tluci\n'
+          new = '\tblock-mount \\\n\tkmod-nf-nathelper\n'
           if old not in text:
-              raise SystemExit('ERROR: cannot find LuCI in DEFAULT_PACKAGES.tweak to strip')
+              raise SystemExit('ERROR: DEFAULT_PACKAGES.tweak block does not match; refusing to guess')
           p.write_text(text.replace(old, new))
-          print('stripped luci from include/target.mk DEFAULT_PACKAGES.tweak')
+          print('stripped luci + default-settings-chn from DEFAULT_PACKAGES.tweak')
           PY
           cp "$GITHUB_WORKSPACE/configs/ferroos-rax3000qy.config.seed" .config
           make defconfig
@@ -222,6 +223,11 @@ jobs:
           require_n kmod-ath11k
           require_n luci
           require_n luci-base
+          if grep -qE '^CONFIG_(PACKAGE_luci(-[^=]*)?|DEFAULT_luci[^=]*)=y' .config; then
+            printf '%s\n' 'UNEXPECTED: LuCI still selected, offending symbols:' >&2
+            grep -E '^CONFIG_(PACKAGE_luci(-[^=]*)?|DEFAULT_luci[^=]*)=y' .config >&2
+            fail=1
+          fi
           grep -qx 'CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_cmcc_rax3000q=y' .config || { printf 'MISSING: device symbol\n' >&2; fail=1; }
           grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config || { printf 'MISSING: initramfs\n' >&2; fail=1; }
           (( fail == 0 )) || exit 1
