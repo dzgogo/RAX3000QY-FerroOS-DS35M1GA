@@ -167,6 +167,22 @@ jobs:
             printf 'feed %-10s ok (%s)\n' "$name" "${actual:0:12}"
           done < feeds.conf
           ./scripts/feeds install -a
+          # zte-core ships its own /etc/config/socat (FerroOS `global`/`forward`
+          # schema that socat-fwd and ForgeUI's /api/services/socat use), while the
+          # stock socat package ships a different file at the same path. That clash
+          # aborts package/install: "socat: trying to overwrite etc/config/socat
+          # owned by zte-core". FerroOS owns the config here; drop the stock copy.
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('feeds/packages/net/socat/Makefile')
+          text = p.read_text()
+          text, n = re.subn(r'^.*INSTALL_CONF.*/etc/config/socat.*\n', '', text, flags=re.M)
+          text, m = re.subn(r'define Package/socat/conffiles\n/etc/config/socat\nendef\n', '', text)
+          if n != 1 or m != 1:
+              raise SystemExit('ERROR: socat Makefile layout changed (install=%d conffiles=%d)' % (n, m))
+          p.write_text(text)
+          print('dropped /etc/config/socat from the socat package; zte-core owns it')
+          PY
 
       - name: Configure and assert the FerroOS image profile
         shell: bash
