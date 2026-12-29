@@ -189,6 +189,17 @@ jobs:
               raise SystemExit('ERROR: DEFAULT_PACKAGES.tweak block does not match; refusing to guess')
           p.write_text(text.replace(old, new))
           print('stripped luci + default-settings-chn from DEFAULT_PACKAGES.tweak')
+
+          # The qualcommax target also force-defaults a LuCI app (its own UI for
+          # cpufreq); drop it too and keep automount/autocore.
+          q = pathlib.Path('target/linux/qualcommax/Makefile')
+          qtext = q.read_text()
+          qold = '\tautomount autocore luci-app-cpufreq'
+          qnew = '\tautomount autocore'
+          if qold not in qtext:
+              raise SystemExit('ERROR: cannot find luci-app-cpufreq in qualcommax DEFAULT_PACKAGES')
+          q.write_text(qtext.replace(qold, qnew))
+          print('stripped luci-app-cpufreq from target/linux/qualcommax DEFAULT_PACKAGES')
           PY
           cp "$GITHUB_WORKSPACE/configs/ferroos-rax3000qy.config.seed" .config
           make defconfig
@@ -223,9 +234,13 @@ jobs:
           require_n kmod-ath11k
           require_n luci
           require_n luci-base
-          if grep -qE '^CONFIG_(PACKAGE_luci(-[^=]*)?|DEFAULT_luci[^=]*)=y' .config; then
+          # Top-level LuCI packages only: sub-options like
+          # PACKAGE_luci-app-passwall_INCLUDE_Xray=y are menuconfig knobs whose
+          # parent package is not built, so they must not count as LuCI present.
+          luci_re='^CONFIG_(PACKAGE|DEFAULT)_luci(-[a-z0-9]+(-[a-z0-9]+)*)?=y'
+          if grep -qE "$luci_re" .config; then
             printf '%s\n' 'UNEXPECTED: LuCI still selected, offending symbols:' >&2
-            grep -E '^CONFIG_(PACKAGE_luci(-[^=]*)?|DEFAULT_luci[^=]*)=y' .config >&2
+            grep -E "$luci_re" .config >&2
             fail=1
           fi
           grep -qx 'CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_cmcc_rax3000q=y' .config || { printf 'MISSING: device symbol\n' >&2; fail=1; }
