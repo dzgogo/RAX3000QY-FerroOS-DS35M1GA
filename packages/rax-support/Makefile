@@ -25,6 +25,12 @@ PKGARCH:=all
 
 include $(INCLUDE_DIR)/package.mk
 
+# The package ships nothing but files/ (conffiles + init scripts + uci-defaults),
+# so there is nothing to compile. Without this the stock Build/Compile runs
+# `make -C $(PKG_BUILD_DIR)` in an empty directory and the build dies with
+# "No targets specified and no makefile found".
+Build/Compile=:
+
 define Package/rax-support
   SECTION:=utils
   CATEGORY:=Utilities
