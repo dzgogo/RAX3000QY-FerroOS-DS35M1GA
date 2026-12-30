@@ -1,15 +1,19 @@
 #
-# Board support for the FerroOS wrapper build on CMCC RAX3000QY.
+# Board support for the FerroOS build on CMCC RAX3000QY.
 #
-# Two jobs:
-#   1. supply the /etc/config/system that ImmortalWrt normally gets from
-#      default-settings-chn -- which this build deliberately drops (it drags in
+# Four jobs:
+#   1. supply the /etc/config/system that a router image normally gets from its
+#      settings package -- which this build deliberately drops (it drags in
 #      LuCI). Without it the router boots with hostname "OpenWrt", timezone UTC
 #      and no NTP servers at all, so every log line and TLS handshake is timed
 #      from an unsynced clock;
-#   2. install rax-diag, a very small boot/health recorder, so the next WAN
+#   2. ship /etc/zwrt_version (the FerroOS release identity) so ForgeUI, OTA and
+#      the version report agree instead of falling back to a hard-coded default;
+#   3. install rax-diag, a very small boot/health recorder, so the next WAN
 #      outage or spontaneous reset leaves evidence on the overlay instead of
-#      vanishing with tmpfs.
+#      vanishing with tmpfs;
+#   4. keep the heavy daemons installed but stopped on first boot (256 MiB RAM),
+#      via /etc/uci-defaults/98-rax-support.
 #
 include $(TOPDIR)/rules.mk
 
