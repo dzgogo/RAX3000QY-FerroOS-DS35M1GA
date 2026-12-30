@@ -1,0 +1,45 @@
+#!/bin/sh /etc/rc.common
+# Boot history + slow health recorder for the FerroOS wrapper build.
+#
+# Why: this image can lose WAN connectivity and reset itself, and by the time a
+# human looks at it the evidence (dmesg, logread, memory trend) is already gone
+# because /var is tmpfs. Everything here is written to /etc/rax-diag on the
+# overlay, and writes are throttled: one heartbeat flush every 10 minutes plus
+# an immediate flush whenever a symptom is detected.
+#
+# Read it back with:
+#   cat /etc/rax-diag/boots.log      # every boot, with the previous heartbeat tail
+#   cat /etc/rax-diag/heartbeat.log  # memory / default route / daemon states
+#   cat /etc/rax-diag/dmesg.log      # kernel log tail at the last flush
+#   cat /etc/rax-diag/messages.log   # syslog tail at the last flush
+
+START=99
+STOP=05
+USE_PROCD=1
+
+DIAG=/etc/rax-diag
+
+boot() {
+	mkdir -p "$DIAG"
+	{
+		printf '=== boot %s uptime=%ss\n' "$(date '+%F %T')" "$(cut -d. -f1 /proc/uptime 2>/dev/null)"
+		printf 'board=%s model=%s\n' \
+			"$(cat /tmp/sysinfo/board_name 2>/dev/null)" \
+			"$(cat /tmp/sysinfo/model 2>/dev/null)"
+		printf 'release=%s\n' "$(sed -n "s/^DISTRIB_DESCRIPTION=//p" /etc/openwrt_release 2>/dev/null)"
+		printf 'memory=%s' "$(awk '/^(MemTotal|MemAvailable)/{printf "%s%s ", $1, $2}' /proc/meminfo 2>/dev/null)"
+		printf '\nprev_heartbeat=%s\n' "$(tail -n 1 "$DIAG/heartbeat.log" 2>/dev/null)"
+	} >> "$DIAG/boots.log"
+	tail -n 120 "$DIAG/boots.log" > "$DIAG/.boots.new" && mv "$DIAG/.boots.new" "$DIAG/boots.log"
+}
+
+start_service() {
+	[ -x /usr/bin/rax-diag-loop ] || return 0
+	mkdir -p "$DIAG"
+	procd_open_instance
+	procd_set_param command /usr/bin/rax-diag-loop
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
