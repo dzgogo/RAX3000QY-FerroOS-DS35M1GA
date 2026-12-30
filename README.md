@@ -51,11 +51,28 @@
 - **加** `zram-swap`：256MiB 内存跑 Rust 守护进程，用压缩内存顶 swap，比开 swap 分区稳。
 - 版本号写成 `25.12.2-rax-qy-ferroos`，镜像文件名不带版本串（`# CONFIG_VERSION_FILENAMES is not set`），sysupgrade 匹配靠 `CMCC RAX3000Q` 的 vendor+model。
 
+### 已按硬件裁剪（体积来自 215 包镜像的 `/lib/apk/db/installed`）
+
+这块板子没有 USB 口、没有 SD 卡槽（板级 DTS 里压根没有 dwc3/xhci/mmc 节点），所以把
+`target/linux/qualcommax/Makefile` 的 `DEFAULT_PACKAGES` 整块重写，去掉 USB/removable-media 那一串：
+
+| 被删的包 | 安装体积 | 原因 |
+| --- | --- | --- |
+| `automount`（1K，但它是源头） | 1K | 只为自动挂载 U 盘/SD，本机无口可插 |
+| `kmod-usb3`、`kmod-usb-dwc3`、`kmod-usb-dwc3-qcom` | 34K + 78K + 18K | 无 USB 控制器节点 |
+| `kmod-usb-storage`、`-extras`、`-uas`、`kmod-usb-xhci-hcd` | 100K + 115K + 26K + 209K | 同上 |
+| `kmod-fs-ext4`、`-exfat`、`-vfat`、`-ntfs3`、`ntfs3-mount` | 861K + 101K + 127K + 283K | 只为挂载移动存储 |
+| `e2fsprogs` + `libext2fs2`/`libcomerr0`/`libss2`/`libe2p2` | 407K + 452K | ext4 工具链，随文件系统模块一起走 |
+| `losetup` | 116K | 只为 loop 挂载镜像文件 |
+
+合计约 **2.9 MiB 安装体积**；按本镜像 44.88 MiB → 15.81 MiB 的压缩比估算，闪存上省 **0.9–1.0 MB**，
+`rootfs_data` 从约 25 MiB 抬到约 26 MiB。workflow 里加了对应的 `require_n` 断言，真回填会直接失败。
+
 ## 已知风险（照实说）
 
 1. **FerroOS 的硬件加速特性在这台机器上不存在**。`zte-hal` 的 SoC 枚举只有 ZX279133/279132/Realtek 9617c/9607dm；NPU、48M WOE、硬件 SQM v5、PON/FTTR、BTTL IPsec 全是中兴光猫专属。IPQ5018 上 `detect.rs` 匹配不到板子会返回 `None`，`/api/capabilities` 走通用降级菜单。所以这份固件得到的价值是 **ForgeUI + ferro-apid + 事务回滚 + 签名 OTA + 应用商店框架 + 通用网络/无线管理**，不是"硬件加速"。想在这台机器上要硬件卸载，只有 NSS 那条路（`kkstone/immortalwrt-ipq50xx` 的 21.02 分支，已停更），官方主线从未合并 NSS。
 2. **zte-core 的 target 白名单是我改的，没在真机上验证过**。白名单外的 target 上游从没测过 ferro-apid 在 ipq50xx 上跑起来。编译能过 ≠ 板子上 apid 不崩。第一次刷建议先刷 initramfs（tftpboot 或 sysupgrade 到 RAM），起来后 `pgrep -f apid`、`curl 127.0.0.1:8080/api/capabilities` 看一眼再决定是否落盘。
-3. **48MiB 槽位**。dzgogo 的 PassWall 版本实测 `rootfs_data` 只剩约 3.1MiB。这份去掉 LuCI/PassWall 后余量会大一些，但仍紧；workflow 里做了 >48MiB 的硬拦截，真超了就往 seed 里删包（先删 `ferro-ipsec-gw`、`ddns-scripts-alidns`、`socat`）。
+3. **48MiB 槽位是硬天花板**。实测：kernel 5.32 MiB + root.squashfs 15.81 MiB，`rootfs_data` 约 25 MiB。FerroOS 的 `mihomo` **运行时安装在这台机器上不可能**：内核本体解压后 60.19 MiB（gz 21.8 MB），而 `ferro-apid` 的安装闸门要求 `/overlay` ≥48 MiB、`/tmp` ≥33 MiB、内核 ≤80 MiB —— 槽位总容量才 48 MiB。workflow 里做了 >48MiB 的硬拦截；真要腾空间只能改分区（合并 A/B 双槽）或换方案。
 4. **首次编译可能死在网络或 feed 上**，不是配方问题。GitHub runner 拉 `immortalwrt` 全量 feed 偶尔超时，重跑一次即可；`make download` 失败会退化成 `-j1 V=s` 再试一次。
 5. **`ferro-web` 的 `dist/`**。上游有 node 就 `scripts/build.mjs` 重编前端，没有就用仓库里带的 `dist/`。Actions 里没装 node，走 `dist/` 路径；如果上游某次提交没带 `dist/`，这一步会装出个空 `/www/ferro`，日志里能看到。
 6. `apply_port.py` 的哈希守卫是**按 ImmortalWrt 25.12.2 那个固定 commit** 算的。把 `IMMORTAL_COMMIT` 换成别的版本一定 `source mismatch` —— 这是设计如此，别改。
