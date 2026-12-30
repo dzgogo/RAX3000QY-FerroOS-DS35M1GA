@@ -338,14 +338,23 @@ jobs:
           grep -E '^CONFIG_PACKAGE_(zte-core|ferro-web|ferro-ipsec-gw|kmod-ath11k|ipq-wifi)' .config
           grep -E '^CONFIG_VERSION_(DIST|NUMBER|CODE|MANUFACTURER|PRODUCT)=' .config
 
-      - name: Download sources
+      - name: Prefetch sources (bounded)
         shell: bash
         env:
           SOURCE: ${{ runner.temp }}/source
         run: |
           set -euo pipefail
           cd "$SOURCE"
-          make -j8 download || make -j1 download V=s
+          # A full-tree `make download` walks every package of every feed (2000+ files,
+          # most of them for targets we never build) and each item is fetched with
+          # long retries; a single stalled mirror therefore blocks the step with no
+          # output for tens of minutes. Cap the prefetch instead of trusting it:
+          # anything missed here is downloaded on demand by the build itself.
+          if timeout 900 make -j8 download; then
+            echo 'prefetch: complete'
+          else
+            echo '::warning::source prefetch incomplete or capped at 15 min; the build fetches the rest on demand'
+          fi
 
       - name: Build FerroOS for RAX3000QY
         shell: bash
