@@ -34,11 +34,17 @@ endef
 
 define Package/rax-support/conffiles
 /etc/config/system
+/etc/zwrt_version
 endef
 
 define Package/rax-support/install
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/system $(1)/etc/config/system
+	# FerroOS reads its own version from /etc/zwrt_version; upstream only ships
+	# that file inside target/linux/zte (this build is qualcommax), so its
+	# absence makes zte-ota fall back to the hard-coded 2.0.0 and the UI to
+	# "FerroOS 2.0".
+	$(INSTALL_CONF) ./files/etc/zwrt_version $(1)/etc/zwrt_version
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/rax-diag $(1)/etc/init.d/rax-diag
 	$(INSTALL_DIR) $(1)/usr/bin
