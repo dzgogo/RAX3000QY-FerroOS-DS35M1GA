@@ -297,7 +297,11 @@ jobs:
           require_line() { grep -qx "$1" .config || { printf 'MISSING: %s\n' "$1" >&2; fail=1; }; }
           require_y zte-core
           require_y ferro-web
-          require_y ferro-ipsec-gw
+          # Deliberately absent: IPsec gateway (with its strongSwan/XFRM stack)
+          # and the ext4 tools were dropped to reclaim slot space.
+          require_n ferro-ipsec-gw
+          require_n strongswan
+          require_n e2fsprogs
           require_y rax-support
           require_y uhttpd
           require_y kmod-ath11k-ahb
