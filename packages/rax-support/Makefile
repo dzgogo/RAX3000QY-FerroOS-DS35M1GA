@@ -1,0 +1,50 @@
+#
+# Board support for the FerroOS wrapper build on CMCC RAX3000QY.
+#
+# Two jobs:
+#   1. supply the /etc/config/system that ImmortalWrt normally gets from
+#      default-settings-chn -- which this build deliberately drops (it drags in
+#      LuCI). Without it the router boots with hostname "OpenWrt", timezone UTC
+#      and no NTP servers at all, so every log line and TLS handshake is timed
+#      from an unsynced clock;
+#   2. install rax-diag, a very small boot/health recorder, so the next WAN
+#      outage or spontaneous reset leaves evidence on the overlay instead of
+#      vanishing with tmpfs.
+#
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=rax-support
+PKG_VERSION:=1.0.0
+PKG_RELEASE:=1
+PKG_LICENSE:=GPL-2.0-only
+PKGARCH:=all
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/rax-support
+  SECTION:=utils
+  CATEGORY:=Utilities
+  TITLE:=RAX3000QY board defaults and crash recorder (FerroOS wrapper build)
+endef
+
+define Package/rax-support/description
+ Minimal system defaults (hostname RAX3000QY, Asia/Shanghai, NTP, log rotation)
+ plus a low-wear boot/health recorder used to diagnose instability on this board.
+endef
+
+define Package/rax-support/conffiles
+/etc/config/system
+endef
+
+define Package/rax-support/install
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) ./files/etc/config/system $(1)/etc/config/system
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/etc/init.d/rax-diag $(1)/etc/init.d/rax-diag
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) ./files/usr/bin/rax-diag-loop $(1)/usr/bin/rax-diag-loop
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./files/etc/uci-defaults/98-rax-support $(1)/etc/uci-defaults/98-rax-support
+endef
+
+$(eval $(call BuildPackage,rax-support))
