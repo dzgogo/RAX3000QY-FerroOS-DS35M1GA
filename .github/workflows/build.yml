@@ -186,6 +186,86 @@ jobs:
             printf 'ERROR: unexpected mihomo core size: %s bytes\n' "$bytes" >&2; exit 1; }
           ls -l "$pkg" "$pkg/files/usr/bin" "$pkg/files/etc/init.d" "$pkg/files/etc/mihomo"
 
+      - name: Brand the tree as FerroOS / RAX3000QY
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          # Board defaults + crash recorder live outside package/ferroos so they
+          # stay readable in this repo; copy them in before defconfig runs.
+          cp -a "$GITHUB_WORKSPACE/packages/rax-support" package/ferroos/rax-support
+          install -D -m 0644 "$GITHUB_WORKSPACE/branding/banner" package/base-files/files/etc/banner
+          python3 - <<'PY'
+          import pathlib, sys
+
+          REPO = 'https://github.com/dzgogo/RAX3000QY-FerroOS-DS35M1GA'
+
+          # 1) Machine names that are settings, not the OS name: RAX3000QY.
+          targeted = {
+              'package/base-files/files/bin/config_generate': [
+                  ("hostname='ImmortalWrt'", "hostname='RAX3000QY'"),
+              ],
+              'package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc': [
+                  ('"ImmortalWrt"', '"RAX3000QY"'),
+              ],
+          }
+          for rel, subs in targeted.items():
+              p = pathlib.Path(rel)
+              if not p.exists():
+                  sys.exit(f'ERROR: missing source file {rel}')
+              t = p.read_text()
+              for old, new in subs:
+                  if old not in t:
+                      sys.exit(f'ERROR: pattern {old!r} not found in {rel}')
+                  t = t.replace(old, new)
+              p.write_text(t)
+              print(f'rebranded {rel}')
+
+          # 2) OS identity fallbacks in version.mk. The seed also sets every
+          #    CONFIG_VERSION_* symbol explicitly; this keeps the tree honest if
+          #    one of them is ever cleared.
+          vm = pathlib.Path('include/version.mk')
+          t = vm.read_text()
+          t = t.replace('https://downloads.immortalwrt.org', REPO + '/releases')
+          t = t.replace('https://github.com/immortalwrt/immortalwrt', REPO)
+          t = t.replace('https://immortalwrt.org/', REPO + '/')
+          t = t.replace('ImmortalWrt', 'FerroOS').replace('immortalwrt', 'ferroos')
+          vm.write_text(t)
+          print('rebranded include/version.mk')
+
+          # 3) The apk keyring ships a key named after the old distro. Rename the
+          #    file and every reference together so the apk db stays consistent.
+          for pem in pathlib.Path('package').rglob('immortalwrt-*.pem'):
+              newp = pem.with_name(pem.name.replace('immortalwrt-', 'ferroos-'))
+              pem.rename(newp)
+              print(f'renamed {pem} -> {newp.name}')
+          for p in pathlib.Path('package/system').rglob('*'):
+              if not p.is_file() or p.stat().st_size > 262144:
+                  continue
+              try:
+                  t = p.read_text()
+              except (UnicodeDecodeError, OSError):
+                  continue
+              if 'immortalwrt-' not in t:
+                  continue
+              p.write_text(t.replace('immortalwrt-25.12.pem', 'ferroos-25.12.pem'))
+              print(f'rewrote keyring reference in {p}')
+
+          # 4) Nothing we ship may still say the old name.
+          for rel in ('package/base-files/files/bin/config_generate',
+                      'package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc',
+                      'include/version.mk'):
+              t = pathlib.Path(rel).read_text()
+              for bad in ('ImmortalWrt', 'immortalwrt'):
+                  if bad in t:
+                      sys.exit(f'ERROR: {bad} still present in {rel}')
+          print('branding check passed')
+          PY
+          grep -n 'hostname\|ssid' package/base-files/files/bin/config_generate \
+            package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc | grep -i rax3000qy
+
       - name: Update and install feeds
         shell: bash
         env:
@@ -296,6 +376,7 @@ jobs:
           require_y zte-core
           require_y ferro-web
           require_y ferro-ipsec-gw
+          require_y rax-support
           if [ "${BAKE_MIHOMO:-true}" = "true" ]; then
             require_y mihomo
           fi
@@ -383,6 +464,24 @@ jobs:
             fi
           else
             printf '%s\n' 'WARN: no target output directory; build never reached the image stage.' >&2
+          fi
+          # Branding: the shipped rootfs must not contain the upstream distro
+          # name anywhere (release files, banner, apk db, feed list, wifi SSID).
+          root="$SOURCE/build_dir/target-aarch64_cortex-a53_musl/root-qualcommax"
+          if [[ -d "$root" ]]; then
+            if hits=$(grep -rIls -e 'ImmortalWrt' -e 'immortalwrt' "$root" 2>/dev/null); then
+              printf '%s\n' 'ERROR: leftover upstream distro strings in the rootfs:' >&2
+              printf '%s\n' "$hits" >&2
+              exit 1
+            fi
+            printf '%s\n' 'branding: rootfs is clean of upstream distro strings'
+            for want in squashfs-sysupgrade.bin squashfs-factory.ubi; do
+              f=$(ls "$out"/FerroOS-qualcommax-ipq50xx-cmcc_rax3000q-"$want" 2>/dev/null || true)
+              [[ -n "$f" ]] || { printf 'ERROR: expected FerroOS-prefixed image %s missing\n' "$want" >&2; ls -1 "$out" >&2; exit 1; }
+            done
+            printf '%s\n' 'branding: image filenames carry the FerroOS prefix'
+          else
+            printf '%s\n' 'WARN: rootfs staging directory not found; skipped branding scan' >&2
           fi
           cp "$SOURCE/.config" "$GITHUB_WORKSPACE/artifacts/config.full" 2>/dev/null || true
           cat "$RUNNER_TEMP/ferroos-commit.txt" > "$GITHUB_WORKSPACE/artifacts/ferroos-commit.txt"
