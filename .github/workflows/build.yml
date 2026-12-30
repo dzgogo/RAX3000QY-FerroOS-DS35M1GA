@@ -206,16 +206,26 @@ jobs:
           p.write_text(text.replace(old, new))
           print('stripped luci + default-settings-chn from DEFAULT_PACKAGES.tweak')
 
-          # The qualcommax target also force-defaults a LuCI app (its own UI for
-          # cpufreq); drop it too and keep automount/autocore.
+          # The qualcommax target force-defaults a LuCI app plus the whole USB /
+          # removable-media stack. This board has no USB or SD slot (the DTS has
+          # no dwc3/xhci/mmc node), so rewrite the whole block: keep only what the
+          # hardware actually uses, and drop automount (which drags in
+          # kmod-usb-storage*, kmod-fs-{ext4,vfat,exfat,ntfs3}, e2fsprogs,
+          # ntfs3-mount) plus losetup/kmod-usb3.
           q = pathlib.Path('target/linux/qualcommax/Makefile')
           qtext = q.read_text()
-          qold = '\tautomount autocore luci-app-cpufreq'
-          qnew = '\tautomount autocore'
+          qold = ('\tkmod-usb3 kmod-usb-dwc3 kmod-usb-dwc3-qcom \\\n'
+                  '\tkmod-leds-gpio kmod-gpio-button-hotplug \\\n'
+                  '\tkmod-qca-nss-dp kmod-ath11k-ahb wpad-openssl \\\n'
+                  '\tuboot-envtools losetup \\\n'
+                  '\tautomount autocore luci-app-cpufreq')
+          qnew = ('\tkmod-leds-gpio kmod-gpio-button-hotplug \\\n'
+                  '\tkmod-qca-nss-dp kmod-ath11k-ahb wpad-openssl \\\n'
+                  '\tuboot-envtools autocore')
           if qold not in qtext:
-              raise SystemExit('ERROR: cannot find luci-app-cpufreq in qualcommax DEFAULT_PACKAGES')
+              raise SystemExit('ERROR: qualcommax DEFAULT_PACKAGES block changed; refusing to guess')
           q.write_text(qtext.replace(qold, qnew))
-          print('stripped luci-app-cpufreq from target/linux/qualcommax DEFAULT_PACKAGES')
+          print('trimmed USB/removable-media defaults: no USB, no SD, no automount/losetup')
           PY
           cp "$GITHUB_WORKSPACE/configs/ferroos-rax3000qy.config.seed" .config
           make defconfig
@@ -248,6 +258,17 @@ jobs:
           require_y ath11k-firmware-ipq5018-qcn6122
           require_y ipq-wifi-cmcc_rax3000q
           require_n kmod-ath11k
+          # Hardware has no USB / SD slot: these must not come back through defaults
+          require_n automount
+          require_n kmod-usb3
+          require_n kmod-usb-storage
+          require_n kmod-usb-storage-extras
+          require_n kmod-fs-ext4
+          require_n kmod-fs-exfat
+          require_n kmod-fs-vfat
+          require_n kmod-fs-ntfs3
+          require_n e2fsprogs
+          require_n losetup
           require_n luci
           require_n luci-base
           # Top-level LuCI packages only: sub-options like
