@@ -68,6 +68,27 @@
 合计约 **2.9 MiB 安装体积**；按本镜像 44.88 MiB → 15.81 MiB 的压缩比估算，闪存上省 **0.9–1.0 MB**，
 `rootfs_data` 从约 25 MiB 抬到约 26 MiB。workflow 里加了对应的 `require_n` 断言，真回填会直接失败。
 
+## 预置 Mihomo 内核（`bake_mihomo`，默认开）
+
+FerroOS 的应用商店里，`网络分流` 分类下有三个引擎：Mihomo（Clash Meta）、Sing-box、Xray-core，
+功能对标 OpenClash / PassWall（透明分流 + 策略组 + 订阅托管，nftables TPROXY + Fake-IP）。
+但**运行时安装在这块板子上不可能**：`ferro-apid` 要求 `/overlay` 空闲 ≥48 MiB、`/tmp` ≥33 MiB，
+而内核本体解压后 60.19 MiB（gz 21.8 MB），48MiB 槽位总容量才 48 MiB。
+
+所以这里改成**编进只读 squashfs**：workflow 取上游 `mihomo-linux-arm64-v1.19.36.gz`（sha256 写死在
+workflow 里，校验失败即中止），解压成 60.19 MiB 的 aarch64 ELF，xz 压进镜像只占 **约 14.6 MiB**
+（root.squashfs 15.81 → 约 30.4 MiB，加 kernel 5.32 MiB 仍在 48 MiB 内，`/overlay` 还剩约 12 MiB）。
+`packages/mihomo` 带三样东西：
+
+- `files/usr/bin/mihomo`：构建时下载，不入 git；
+- `files/etc/init.d/mihomo`：与 `ferro-apid` 自己渲染的脚本逐字一致（procd + `GOMEMLIMIT` + respawn），
+  所以 apid 认它是自己的文件，不会再改写；
+- `files/etc/mihomo/config.yaml`：最小可用占位配置，`tproxy-port: 7893`（就是 apid 渲染进
+  `table inet ferro_tproxy` 的端口），规则 `MATCH,DIRECT`，启动既不黑洞也没有节点。
+
+`ferro-apid` 判定“已安装”只看 `/usr/bin/mihomo` 在不在，所以刷完进商店就是“已安装”状态，
+换上订阅/配置点启动即可。不想带内核时，dispatch 把 `bake_mihomo` 选 `false`。
+
 ## 已知风险（照实说）
 
 1. **FerroOS 的硬件加速特性在这台机器上不存在**。`zte-hal` 的 SoC 枚举只有 ZX279133/279132/Realtek 9617c/9607dm；NPU、48M WOE、硬件 SQM v5、PON/FTTR、BTTL IPsec 全是中兴光猫专属。IPQ5018 上 `detect.rs` 匹配不到板子会返回 `None`，`/api/capabilities` 走通用降级菜单。所以这份固件得到的价值是 **ForgeUI + ferro-apid + 事务回滚 + 签名 OTA + 应用商店框架 + 通用网络/无线管理**，不是"硬件加速"。想在这台机器上要硬件卸载，只有 NSS 那条路（`kkstone/immortalwrt-ipq50xx` 的 21.02 分支，已停更），官方主线从未合并 NSS。
@@ -75,6 +96,7 @@
 3. **48MiB 槽位是硬天花板**。实测：kernel 5.32 MiB + root.squashfs 15.81 MiB，`rootfs_data` 约 25 MiB。FerroOS 的 `mihomo` **运行时安装在这台机器上不可能**：内核本体解压后 60.19 MiB（gz 21.8 MB），而 `ferro-apid` 的安装闸门要求 `/overlay` ≥48 MiB、`/tmp` ≥33 MiB、内核 ≤80 MiB —— 槽位总容量才 48 MiB。workflow 里做了 >48MiB 的硬拦截；真要腾空间只能改分区（合并 A/B 双槽）或换方案。
 4. **首次编译可能死在网络或 feed 上**，不是配方问题。GitHub runner 拉 `immortalwrt` 全量 feed 偶尔超时，重跑一次即可；`make download` 失败会退化成 `-j1 V=s` 再试一次。
 5. **`ferro-web` 的 `dist/`**。上游有 node 就 `scripts/build.mjs` 重编前端，没有就用仓库里带的 `dist/`。Actions 里没装 node，走 `dist/` 路径；如果上游某次提交没带 `dist/`，这一步会装出个空 `/www/ferro`，日志里能看到。
+7. **预置的 mihomo 只是“能跑”，不是“配好”**：占位配置仅 `MATCH,DIRECT`、没有节点；导入订阅后还要在 UI 里挑策略组，透明分流才真正生效。另外 60 MiB 的 Go 进程跑在 256 MiB 内存上，init 脚本把 `GOMEMLIMIT` 限在 96–256 MiB，重规则集会吃紧，建议只留必要规则。
 6. `apply_port.py` 的哈希守卫是**按 ImmortalWrt 25.12.2 那个固定 commit** 算的。把 `IMMORTAL_COMMIT` 换成别的版本一定 `source mismatch` —— 这是设计如此，别改。
 
 ## 想改什么，改哪里
