@@ -329,16 +329,16 @@ jobs:
         if: always()
         shell: bash
         run: |
-          # Name the artifact by local (Asia/Shanghai) build time: YYYYMMDDHHMM.
-          # Uses 24h clock, independent of the runner's UTC clock.
-          stamp=$(TZ=Asia/Shanghai date +%Y%m%d%H%M)
+          # Name the artifact by local (Asia/Shanghai) build time: YYYYMMDDHH.
+          # Uses a 24h clock, independent of the runner's UTC clock.
+          stamp=$(TZ=Asia/Shanghai date +%Y%m%d%H)
           printf 'build_time=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
-          printf 'artifact name -> FerroOS-RAX3000QY-%s\n' "$stamp"
+          printf 'artifact name -> RAX3000QY-FerroOS-%s\n' "$stamp"
 
       - name: Upload firmware and build evidence
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: FerroOS-RAX3000QY-${{ steps.stamp.outputs.build_time }}
+          name: RAX3000QY-FerroOS-${{ steps.stamp.outputs.build_time }}
           path: artifacts/
           if-no-files-found: warn
