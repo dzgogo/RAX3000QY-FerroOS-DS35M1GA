@@ -27,6 +27,14 @@ CONFIG_PACKAGE_uhttpd=y
 CONFIG_PACKAGE_usign=y
 CONFIG_PACKAGE_socat=y
 
+# --- baked Mihomo core (requires workflow input bake_mihomo=true) -----------
+# packages/mihomo ships /usr/bin/mihomo + /etc/init.d/mihomo + /etc/mihomo/config.yaml;
+# the 60.19 MiB arm64 binary is downloaded at build time and xz-compresses to
+# ~14.6 MiB inside root.squashfs. Without the bake step this symbol disappears
+# from defconfig, and runtime installation cannot work: ferro-apid demands
+# /overlay >= 48 MiB free while the whole slot is 48 MiB.
+CONFIG_PACKAGE_mihomo=y
+
 # --- Wi-Fi: ath11k on IPQ5018 + QCN6122, smallbuffers for 256MiB RAM ---
 CONFIG_PACKAGE_kmod-ath11k-ahb=y
 CONFIG_PACKAGE_kmod-ath11k-smallbuffers=y
