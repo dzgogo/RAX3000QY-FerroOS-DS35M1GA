@@ -1,17 +1,25 @@
 #!/bin/sh
-# Heartbeat sampler for rax-diag. Keeps every sample in tmpfs, then flushes a
-# short window to the overlay every 10 minutes and immediately when a symptom
-# appears (WAN default route lost, dnsmasq/netifd gone, memory nearly exhausted).
-# Kept deliberately dumb: busybox sh only, no external state.
+# Heartbeat sampler for rax-diag.
+#
+# The sample ring stays in tmpfs. The overlay copy is only written when the box
+# actually misbehaves (default route lost, a core service gone, memory nearly
+# exhausted), at most once per FLUSH_COOLDOWN, plus a single snapshot at
+# start-up so a box that dies hard still leaves a starting point.
+#
+# Earlier revisions rewrote ~1400 lines to ubifs every 10 minutes around the
+# clock. On this board the overlay is roughly 10 MiB of a 128 MiB NAND, so that
+# cadence was pure flash churn with no diagnostic value: nothing was wrong most
+# of the time. Kept deliberately dumb: busybox sh only, no external state.
 
 D=/etc/rax-diag
 BUF=/tmp/.rax-diag.buffer
 SAMPLE_SEC=30
-FLUSH_EVERY=20          # 20 * 30s = 10 minutes
+FLUSH_COOLDOWN=1200     # seconds between two symptom-triggered flushes
 LOW_MEM_KB=12288        # ~12 MiB available = about to OOM
 
 i=0
 prev_wan=init
+last_flush=-999999
 mkdir -p "$D"
 
 mem_line() {
@@ -23,17 +31,29 @@ svc_state() {
 	pgrep -x "$1" >/dev/null 2>&1 && printf '%s=up ' "$1" || printf '%s=DOWN ' "$1"
 }
 
+uptime_sec() {
+	cut -d. -f1 /proc/uptime 2>/dev/null
+}
+
 flush_logs() {
 	tail -n 200 "$BUF" > "$D/heartbeat.log"
 	dmesg 2>/dev/null | tail -n 300 > "$D/dmesg.log"
 	logread 2>/dev/null | tail -n 900 > "$D/messages.log"
+	last_flush=${up:-0}
 }
+
+# One snapshot per boot: cheap, and it preserves the first dmesg of the session
+# even if the box never makes it to the loop below.
+: > "$BUF"
+up=$(uptime_sec)
+printf '%s up=%s start snapshot\n' "$(date '+%F %T')" "$up" >> "$BUF"
+flush_logs
 
 while :; do
 	i=$((i + 1))
 
 	ts=$(date '+%F %T')
-	up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+	up=$(uptime_sec)
 	wan=$(ip -4 route show default 2>/dev/null | head -n 1)
 	avail=$(awk '/^MemAvailable/{print $2}' /proc/meminfo 2>/dev/null)
 
@@ -54,10 +74,8 @@ while :; do
 		trigger=1
 	fi
 
-	if [ "$trigger" = "1" ]; then
+	if [ "$trigger" = "1" ] && [ $((${up:-0} - last_flush)) -ge "$FLUSH_COOLDOWN" ]; then
 		printf '=== flush (symptom) at %s\n' "$ts" >> "$D/heartbeat.log"
-		flush_logs
-	elif [ $((i % FLUSH_EVERY)) -eq 0 ]; then
 		flush_logs
 	fi
 
