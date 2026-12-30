@@ -19,6 +19,11 @@ on:
         description: "Parallel make jobs"
         required: true
         default: "4"
+      bake_mihomo:
+        description: "Pre-bake the Mihomo (Clash Meta) core into the image (~14.6 MiB in root.squashfs)"
+        type: choice
+        options: ["true", "false"]
+        default: "true"
 
 permissions:
   contents: read
@@ -144,6 +149,43 @@ jobs:
           done
           ls -1 "$SOURCE/package/ferroos"
 
+      - name: Bake Mihomo core into the image (optional)
+        if: ${{ inputs.bake_mihomo == 'true' }}
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+          MIHOMO_TAG: v1.19.36
+          MIHOMO_SHA256: 8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925
+        run: |
+          set -euo pipefail
+          # FerroOS installs the core at runtime and refuses unless /overlay has
+          # >= 48 MiB free. This slot is 48 MiB in total and the core unpacks to
+          # ~60 MiB, so that gate is unreachable by construction. Bake the same
+          # upstream release into the read-only squashfs instead (xz ~4.1x):
+          # ferro-apid then detects /usr/bin/mihomo and lists it as installed,
+          # leaving only configs/rules on the overlay.
+          pkg="$SOURCE/package/ferroos/mihomo"
+          rm -rf "$pkg"
+          cp -a "$GITHUB_WORKSPACE/packages/mihomo" "$pkg"
+          mkdir -p "$pkg/files/usr/bin"
+
+          core="mihomo-linux-arm64-${MIHOMO_TAG}.gz"
+          url="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_TAG}/${core}"
+          curl -fsSL --retry 3 --retry-delay 3 -o /tmp/mihomo.gz "$url"
+          printf '%s  %s\n' "$MIHOMO_SHA256" /tmp/mihomo.gz | sha256sum -c -
+          gzip -dc /tmp/mihomo.gz > "$pkg/files/usr/bin/mihomo"
+          rm -f /tmp/mihomo.gz
+          chmod 0755 "$pkg/files/usr/bin/mihomo"
+
+          magic=$(head -c 4 "$pkg/files/usr/bin/mihomo" | od -An -tx1 | tr -d ' \n')
+          bytes=$(stat -c%s "$pkg/files/usr/bin/mihomo")
+          printf 'mihomo core: %s bytes (%.2f MiB), header=%s\n' \
+            "$bytes" "$(awk -v s="$bytes" 'BEGIN{print s/1048576}')" "$magic"
+          [[ "$magic" == "7f454c46" ]] || { printf 'ERROR: mihomo payload is not ELF\n' >&2; exit 1; }
+          (( bytes > 60*1024*1024 && bytes < 80*1024*1024 )) || {
+            printf 'ERROR: unexpected mihomo core size: %s bytes\n' "$bytes" >&2; exit 1; }
+          ls -l "$pkg" "$pkg/files/usr/bin" "$pkg/files/etc/init.d" "$pkg/files/etc/mihomo"
+
       - name: Update and install feeds
         shell: bash
         env:
@@ -188,6 +230,7 @@ jobs:
         shell: bash
         env:
           SOURCE: ${{ runner.temp }}/source
+          BAKE_MIHOMO: ${{ inputs.bake_mihomo }}
         run: |
           set -euo pipefail
           cd "$SOURCE"
@@ -253,6 +296,9 @@ jobs:
           require_y zte-core
           require_y ferro-web
           require_y ferro-ipsec-gw
+          if [ "${BAKE_MIHOMO:-true}" = "true" ]; then
+            require_y mihomo
+          fi
           require_y kmod-ath11k-ahb
           require_y kmod-ath11k-smallbuffers
           require_y ath11k-firmware-ipq5018-qcn6122
