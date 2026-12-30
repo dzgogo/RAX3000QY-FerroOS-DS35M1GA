@@ -376,6 +376,18 @@ jobs:
             ls -lh "$out"
             cp -a "$out"/*.bin "$out"/*.itb "$out"/*.ubi "$out"/*.manifest "$GITHUB_WORKSPACE/artifacts/" 2>/dev/null || true
             cp -a "$out"/profiles.json "$GITHUB_WORKSPACE/artifacts/" 2>/dev/null || true
+            # OpenWrt lowercases VERSION_DIST when it builds IMG_PREFIX, so the
+            # image files land as ferroos-*. Restore the intended capitalisation
+            # so what users flash and read matches the FerroOS name exactly.
+            shopt -s nullglob
+            for f in "$GITHUB_WORKSPACE"/artifacts/ferroos-qualcommax-*; do
+              b=${f##*/}
+              mv -f "$f" "${f%/*}/FerroOS-${b#ferroos-}"
+            done
+            if compgen -G "$GITHUB_WORKSPACE/artifacts/FerroOS-*" >/dev/null; then
+              ( cd "$GITHUB_WORKSPACE/artifacts" && sha256sum FerroOS-* > sha256sums )
+              printf '%s\n' 'renamed images: FerroOS-qualcommax-ipq50xx-cmcc_rax3000q-*'
+            fi
             sys=$(ls "$out"/*squashfs-sysupgrade.bin 2>/dev/null | head -n1 || true)
             if [[ -n "$sys" ]]; then
               size=$(stat -c%s "$sys")
@@ -418,8 +430,8 @@ jobs:
           PY
           if [[ -d "$root" ]]; then
             for want in squashfs-sysupgrade.bin squashfs-factory.ubi; do
-              f=$(ls "$out"/FerroOS-qualcommax-ipq50xx-cmcc_rax3000q-"$want" 2>/dev/null || true)
-              [[ -n "$f" ]] || { printf 'ERROR: expected FerroOS-prefixed image %s missing\n' "$want" >&2; ls -1 "$out" >&2; exit 1; }
+              f=$(ls "$GITHUB_WORKSPACE"/artifacts/FerroOS-qualcommax-ipq50xx-cmcc_rax3000q-"$want" 2>/dev/null || true)
+              [[ -n "$f" ]] || { printf 'ERROR: expected FerroOS-prefixed image %s missing\n' "$want" >&2; ls -1 "$GITHUB_WORKSPACE/artifacts" >&2; exit 1; }
             done
             printf '%s\n' 'branding: image filenames carry the FerroOS prefix'
           fi
