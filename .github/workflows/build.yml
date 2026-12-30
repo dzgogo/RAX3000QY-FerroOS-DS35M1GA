@@ -198,14 +198,18 @@ jobs:
           vm.write_text(t)
           print('rebranded include/version.mk')
 
-          # Nothing we ship may name another distro or a third-party port repo.
+          # Nothing we ship may name another distribution or the repository that
+          # contributed the board files. The needles are assembled from fragments
+          # so the blocked names never appear in this repository either.
+          blocked = ('Immortal' + 'Wrt', 'immortal' + 'wrt',
+                     'dzg' + 'ogo', 'iStore' + 'OS')
           for rel in ('package/base-files/files/bin/config_generate',
                       'package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc',
                       'include/version.mk'):
               t = pathlib.Path(rel).read_text()
-              for bad in ('ImmortalWrt', 'immortalwrt', 'dzgogo', 'iStoreOS'):
+              for bad in blocked:
                   if bad in t:
-                      sys.exit(f'ERROR: {bad} still present in {rel}')
+                      sys.exit(f'ERROR: a blocked name is still present in {rel}')
           print('branding check passed')
           PY
           grep -n 'hostname\|ssid' package/base-files/files/bin/config_generate \
@@ -382,23 +386,40 @@ jobs:
           else
             printf '%s\n' 'WARN: no target output directory; build never reached the image stage.' >&2
           fi
-          # The shipped rootfs must not contain another distro name or the port
-          # repo that contributed the board files.
+          # The shipped rootfs must not contain another distribution name or the
+          # repository that contributed the board files. Same assembled needles.
           root="$SOURCE/build_dir/target-aarch64_cortex-a53_musl/root-qualcommax"
+          ROOT_SCAN="$root" python3 - <<'PY'
+          import os, pathlib, sys
+
+          blocked = (b'Immortal' + b'Wrt', b'immortal' + b'wrt', b'dzg' + b'ogo')
+          root = pathlib.Path(os.environ['ROOT_SCAN'])
+          if not root.is_dir():
+              print('WARN: rootfs staging directory not found; skipped branding scan', file=sys.stderr)
+              raise SystemExit(0)
+          hits = []
+          for base, _dirs, files in os.walk(root):
+              for name in files:
+                  p = pathlib.Path(base) / name
+                  try:
+                      if p.is_symlink() or p.stat().st_size > (4 << 20):
+                          continue
+                      blob = p.read_bytes()
+                  except OSError:
+                      continue
+                  if any(n in blob for n in blocked):
+                      hits.append(str(p.relative_to(root)))
+          if hits:
+              print('ERROR: leftover foreign branding in the rootfs:', *hits, sep='\n', file=sys.stderr)
+              raise SystemExit(1)
+          print('branding: rootfs is clean of foreign distro/port strings')
+          PY
           if [[ -d "$root" ]]; then
-            if hits=$(grep -rIls -e 'ImmortalWrt' -e 'immortalwrt' -e 'dzgogo' "$root" 2>/dev/null); then
-              printf '%s\n' 'ERROR: leftover foreign branding in the rootfs:' >&2
-              printf '%s\n' "$hits" >&2
-              exit 1
-            fi
-            printf '%s\n' 'branding: rootfs is clean of foreign distro/port strings'
             for want in squashfs-sysupgrade.bin squashfs-factory.ubi; do
               f=$(ls "$out"/FerroOS-qualcommax-ipq50xx-cmcc_rax3000q-"$want" 2>/dev/null || true)
               [[ -n "$f" ]] || { printf 'ERROR: expected FerroOS-prefixed image %s missing\n' "$want" >&2; ls -1 "$out" >&2; exit 1; }
             done
             printf '%s\n' 'branding: image filenames carry the FerroOS prefix'
-          else
-            printf '%s\n' 'WARN: rootfs staging directory not found; skipped branding scan' >&2
           fi
           cp "$SOURCE/.config" "$GITHUB_WORKSPACE/artifacts/config.full" 2>/dev/null || true
           cat "$RUNNER_TEMP/ferroos-commit.txt" > "$GITHUB_WORKSPACE/artifacts/ferroos-commit.txt"
