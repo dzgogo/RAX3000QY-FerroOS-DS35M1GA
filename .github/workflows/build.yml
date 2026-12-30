@@ -317,7 +317,6 @@ jobs:
           require_n kmod-fs-vfat
           require_n kmod-fs-exfat
           require_n kmod-fs-ntfs3
-          require_n e2fsprogs
           require_n losetup
           require_n luci
           require_n luci-base
