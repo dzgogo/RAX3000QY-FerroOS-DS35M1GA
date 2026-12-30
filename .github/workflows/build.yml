@@ -135,6 +135,7 @@ jobs:
           # leaving only configs/rules on the overlay.
           pkg="$SOURCE/package/ferroos/mihomo"
           rm -rf "$pkg"
+          mkdir -p "$(dirname "$pkg")"
           cp -a "$GITHUB_WORKSPACE/packages/mihomo" "$pkg"
           mkdir -p "$pkg/files/usr/bin"
 
@@ -164,6 +165,8 @@ jobs:
           cd "$SOURCE"
           # Board defaults + crash recorder live outside package/ferroos so they
           # stay readable in this repo; copy them in before defconfig runs.
+          mkdir -p package/ferroos
+          rm -rf package/ferroos/rax-support
           cp -a "$GITHUB_WORKSPACE/packages/rax-support" package/ferroos/rax-support
           install -D -m 0644 "$GITHUB_WORKSPACE/branding/banner" package/base-files/files/etc/banner
           python3 - <<'PY'
