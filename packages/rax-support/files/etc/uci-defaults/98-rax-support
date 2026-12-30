@@ -1,0 +1,26 @@
+#!/bin/sh
+# First-boot board defaults for the FerroOS wrapper build on RAX3000QY.
+# Runs from /etc/init.d/boot (S10) at the very first boot, before S99 services.
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+# Mihomo ships inside the squashfs so ferro-apid lists it as installed, but it
+# must NOT start by itself: apid owns its lifecycle, and a 60 MiB Go process has
+# no business eating RAM on this board before anyone asks for a proxy.
+if [ -x /etc/init.d/mihomo ]; then
+	/etc/init.d/mihomo stop >/dev/null 2>&1 || true
+	/etc/init.d/mihomo disable >/dev/null 2>&1 || true
+	rm -f /etc/rc.d/S99mihomo /etc/rc.d/K10mihomo
+fi
+
+# strongswan/charon is only wanted once the IPsec gateway is explicitly enabled.
+if [ ! -f /etc/ipsec-gw/enabled ] && [ -x /etc/init.d/swanctl ]; then
+	/etc/init.d/swanctl stop >/dev/null 2>&1 || true
+	/etc/init.d/swanctl disable >/dev/null 2>&1 || true
+	rm -f /etc/rc.d/S90swanctl /etc/rc.d/K10swanctl
+fi
+
+# The recorder is installed by this package, so nothing else enables it.
+[ -x /etc/init.d/rax-diag ] && /etc/init.d/rax-diag enable >/dev/null 2>&1
+
+exit 0
