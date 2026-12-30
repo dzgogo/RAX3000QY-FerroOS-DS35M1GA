@@ -89,6 +89,43 @@ workflow 里，校验失败即中止），解压成 60.19 MiB 的 aarch64 ELF，
 `ferro-apid` 判定“已安装”只看 `/usr/bin/mihomo` 在不在，所以刷完进商店就是“已安装”状态，
 换上订阅/配置点启动即可。不想带内核时，dispatch 把 `bake_mihomo` 选 `false`。
 
+**内核不会随开机自启。** 这一点很重要：60 MiB 的 Go 进程 + 256 MiB 内存 + ath11k 抢不到便宜，
+首启就把它拉起来会直接把内存顶到 OOM。`rax-support` 的 uci-defaults 在首启时执行
+`/etc/init.d/mihomo disable` 并删掉 `/etc/rc.d/S99mihomo`，之后由 `ferro-apid` 在你在 UI 里
+点“启动”时才拉起。
+
+## 品牌化：全镜像零 `ImmortalWrt` 字样
+
+固件面向的是一台 CMCC RAX3000QY，不是上游发行版，所以镜像里任何位置都不再出现旧发行版名字：
+
+| 位置 | 之前 | 现在 |
+|---|---|---|
+| 镜像文件名 | `immortalwrt-qualcommax-ipq50xx-…` | `FerroOS-qualcommax-ipq50xx-cmcc_rax3000q-squashfs-factory.ubi` |
+| `/etc/openwrt_release`、`/usr/lib/os-release` | `DISTRIB_ID='ImmortalWrt'` | `DISTRIB_ID='FerroOS'`，链接全部指向本仓库 |
+| 主机名 / `/etc/device_info` | `ImmortalWrt` | `RAX3000QY` |
+| 默认 SSID | `ImmortalWrt` | `RAX3000QY` |
+| uhttpd 证书 CN | `ImmortalWrt` | `FerroOS` |
+| `/etc/banner` | Lisp 涂鸦 | 自绘 FerroOS + RAX3000QY |
+| `/etc/apk/repositories.d/distfeeds.list` | `downloads.immortalwrt.org` | 本仓库 releases（**没有**配套包索引，`apk update` 会报错，属预期） |
+| apk keyring | `immortalwrt-25.12.pem` | `ferroos-25.12.pem`（文件与引用一起改名） |
+
+实现方式是把 `CONFIG_VERSION_*` 全量填进 seed（`VERSION_DIST=FerroOS` 直接决定文件名前缀），
+再对少数硬编码源文件做定点替换（`config_generate` 的主机名、`mac80211.uc` 的 SSID、
+`include/version.mk` 的兜底值、banner）。构建最后一步会 `grep -rIls` 整个 `root-qualcommax`，
+**只要还残留一个 `immortalwrt` 就直接失败**，并断言产物文件名带 `FerroOS-` 前缀。
+
+## 稳定性排查：`rax-diag`
+
+上一版刷进真机后出现“能拨号上网、Wi-Fi 正常，跑一会儿断网、路由器自己重启”，而 `/var` 是 tmpfs，
+重启后证据全没了。这一版因此带一个极省的记录器（`packages/rax-support`）：
+
+- `/etc/rax-diag/boots.log`：每次启动一行，含板型、release、MemTotal/MemAvailable、**上一次心跳的最后一行** —— 重启前是什么状态一眼就能看到；
+- `/etc/rax-diag/heartbeat.log`：每 30 s 采样一次（uptime、free/avail/cached/swapfree、dnsmasq/netifd/ferro-apid/mihomo/zram 是否活着、默认路由、RSS 前 5 名），只在 tmpfs 里滚动；每 10 分钟、或一旦检测到默认路由消失 / 关键进程消失 / MemAvailable < 12 MiB，就立刻落盘；
+- `/etc/rax-diag/dmesg.log`、`messages.log`：落盘时同时抓内核日志与 syslog 尾部。
+
+刷完跑一段时间后，把这三个文件（`boots.log`、`heartbeat.log`、`messages.log`）取出来就能定位是 OOM、
+WAN 掉线、还是别的原因。写入量约每分钟 1 KB 量级，只作诊断用，定位完可以 `CONFIG_PACKAGE_rax-support` 去掉。
+
 ## 已知风险（照实说）
 
 1. **FerroOS 的硬件加速特性在这台机器上不存在**。`zte-hal` 的 SoC 枚举只有 ZX279133/279132/Realtek 9617c/9607dm；NPU、48M WOE、硬件 SQM v5、PON/FTTR、BTTL IPsec 全是中兴光猫专属。IPQ5018 上 `detect.rs` 匹配不到板子会返回 `None`，`/api/capabilities` 走通用降级菜单。所以这份固件得到的价值是 **ForgeUI + ferro-apid + 事务回滚 + 签名 OTA + 应用商店框架 + 通用网络/无线管理**，不是"硬件加速"。想在这台机器上要硬件卸载，只有 NSS 那条路（`kkstone/immortalwrt-ipq50xx` 的 21.02 分支，已停更），官方主线从未合并 NSS。
@@ -96,8 +133,8 @@ workflow 里，校验失败即中止），解压成 60.19 MiB 的 aarch64 ELF，
 3. **48MiB 槽位是硬天花板**。实测：kernel 5.32 MiB + root.squashfs 15.81 MiB，`rootfs_data` 约 25 MiB。FerroOS 的 `mihomo` **运行时安装在这台机器上不可能**：内核本体解压后 60.19 MiB（gz 21.8 MB），而 `ferro-apid` 的安装闸门要求 `/overlay` ≥48 MiB、`/tmp` ≥33 MiB、内核 ≤80 MiB —— 槽位总容量才 48 MiB。workflow 里做了 >48MiB 的硬拦截；真要腾空间只能改分区（合并 A/B 双槽）或换方案。
 4. **首次编译可能死在网络或 feed 上**，不是配方问题。GitHub runner 拉 `immortalwrt` 全量 feed 偶尔超时，重跑一次即可；`make download` 失败会退化成 `-j1 V=s` 再试一次。
 5. **`ferro-web` 的 `dist/`**。上游有 node 就 `scripts/build.mjs` 重编前端，没有就用仓库里带的 `dist/`。Actions 里没装 node，走 `dist/` 路径；如果上游某次提交没带 `dist/`，这一步会装出个空 `/www/ferro`，日志里能看到。
-7. **预置的 mihomo 只是“能跑”，不是“配好”**：占位配置仅 `MATCH,DIRECT`、没有节点；导入订阅后还要在 UI 里挑策略组，透明分流才真正生效。另外 60 MiB 的 Go 进程跑在 256 MiB 内存上，init 脚本把 `GOMEMLIMIT` 限在 96–256 MiB，重规则集会吃紧，建议只留必要规则。
-6. `apply_port.py` 的哈希守卫是**按 ImmortalWrt 25.12.2 那个固定 commit** 算的。把 `IMMORTAL_COMMIT` 换成别的版本一定 `source mismatch` —— 这是设计如此，别改。
+6. **预置的 mihomo 只是“能跑”，不是“配好”**：占位配置仅 `MATCH,DIRECT`、没有节点；导入订阅后还要在 UI 里挑策略组，透明分流才真正生效。另外 60 MiB 的 Go 进程跑在 256 MiB 内存上，init 脚本把 `GOMEMLIMIT` 限在 96–256 MiB，重规则集会吃紧，建议只留必要规则。
+7. `apply_port.py` 的哈希守卫是**按 ImmortalWrt 25.12.2 那个固定 commit** 算的。把 `IMMORTAL_COMMIT` 换成别的版本一定 `source mismatch` —— 这是设计如此，别改。
 
 ## 想改什么，改哪里
 
