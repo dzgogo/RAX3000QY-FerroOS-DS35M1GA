@@ -1,0 +1,66 @@
+#!/bin/sh
+# Heartbeat sampler for rax-diag. Keeps every sample in tmpfs, then flushes a
+# short window to the overlay every 10 minutes and immediately when a symptom
+# appears (WAN default route lost, dnsmasq/netifd gone, memory nearly exhausted).
+# Kept deliberately dumb: busybox sh only, no external state.
+
+D=/etc/rax-diag
+BUF=/tmp/.rax-diag.buffer
+SAMPLE_SEC=30
+FLUSH_EVERY=20          # 20 * 30s = 10 minutes
+LOW_MEM_KB=12288        # ~12 MiB available = about to OOM
+
+i=0
+prev_wan=init
+mkdir -p "$D"
+
+mem_line() {
+	awk '/^MemFree/{f=$2} /^MemAvailable/{a=$2} /^Cached:/{c=$2} /^SwapFree/{s=$2}
+	     END{printf "free=%dk avail=%dk cached=%dk swapfree=%dk", f, a, c, s}' /proc/meminfo 2>/dev/null
+}
+
+svc_state() {
+	pgrep -x "$1" >/dev/null 2>&1 && printf '%s=up ' "$1" || printf '%s=DOWN ' "$1"
+}
+
+flush_logs() {
+	tail -n 200 "$BUF" > "$D/heartbeat.log"
+	dmesg 2>/dev/null | tail -n 300 > "$D/dmesg.log"
+	logread 2>/dev/null | tail -n 900 > "$D/messages.log"
+}
+
+while :; do
+	i=$((i + 1))
+
+	ts=$(date '+%F %T')
+	up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+	wan=$(ip -4 route show default 2>/dev/null | head -n 1)
+	avail=$(awk '/^MemAvailable/{print $2}' /proc/meminfo 2>/dev/null)
+
+	svc="$(svc_state dnsmasq)$(svc_state netifd)$(svc_state ferro-apid)$(svc_state mihomo)$(svc_state zram)"
+
+	printf '%s up=%s %s %s wan=[%s]\n' "$ts" "$up" "$(mem_line)" "$svc" "$wan" >> "$BUF"
+	printf '  top=%s\n' "$(ps -eo rss,comm 2>/dev/null | sort -rn | sed -n '2,6p' | tr '\n' ';')" >> "$BUF"
+	tail -n 200 "$BUF" > "$BUF.new" && mv "$BUF.new" "$BUF"
+
+	trigger=0
+	if [ -n "$prev_wan" ] && [ "$prev_wan" != "init" ] && [ -z "$wan" ]; then
+		trigger=1
+	fi
+	case "$svc" in
+		*DOWN*) trigger=1 ;;
+	esac
+	if [ -n "$avail" ] && [ "$avail" -lt "$LOW_MEM_KB" ]; then
+		trigger=1
+	fi
+
+	if [ "$trigger" = "1" ]; then
+		printf '=== flush (symptom) at %s\n' "$ts" >> "$D/heartbeat.log"
+		flush_logs
+	elif [ $((i % FLUSH_EVERY)) -eq 0 ]; then
+		flush_logs
+	fi
+
+	prev_wan=$wan
+	sleep "$SAMPLE_SEC"
+done
