@@ -1,12 +1,13 @@
 name: FerroOS-RAX3000QY
 
-# Builds a FerroOS user space (ForgeUI + ferro-apid, zero LuCI) for the
-# CMCC RAX3000QY (IPQ5018 + DS35M1GA NAND) on top of a pinned ImmortalWrt
-# 25.12.2 tree, reusing the validated board port from
-# dzgogo/rax3000q-immortalwrt-ds35m1ga (hash-guarded overlay).
+# FerroOS is the base of this build. Nothing here is a reimplementation of it:
+# the workflow checks out FerroOS itself at a pinned commit, then grafts the one
+# thing upstream does not have -- the CMCC RAX3000QY board (IPQ5018 + QCN6122,
+# 128 MiB DS35M1GA SPI-NAND, 48 MiB SMEM system slot). Every file this repo
+# adds lives in port/ and is listed in port/README.md.
 #
-# Nothing is flashed and no Release is published: this workflow only builds
-# and uploads artifacts.
+# Nothing is flashed and no Release is published: this workflow only builds and
+# uploads artifacts.
 
 on:
   workflow_dispatch:
@@ -14,7 +15,7 @@ on:
       ferroos_ref:
         description: "FerroOS ref (branch / tag / commit SHA)"
         required: true
-        default: "main"
+        default: "5ab08bd23c3997c57d0dd6e3b995eda2d804f3ac"
       jobs:
         description: "Parallel make jobs"
         required: true
@@ -33,11 +34,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMMORTAL_REPO: https://github.com/immortalwrt/immortalwrt.git
-  IMMORTAL_COMMIT: 4fc16f2985a358bd43bb522e43f05395fcbd6ed5
-  RAX_REPO: https://github.com/dzgogo/rax3000q-immortalwrt-ds35m1ga.git
-  RAX_REF: RAX3000QY-Immortalwrt-Passwall
   FERRO_REPO: https://github.com/Heroicus/FerroOS.git
+  FERRO_PIN: 5ab08bd23c3997c57d0dd6e3b995eda2d804f3ac
 
 jobs:
   build:
@@ -75,79 +73,50 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl
 
-      - name: Clone pinned ImmortalWrt base
-        shell: bash
-        env:
-          SOURCE: ${{ runner.temp }}/source
-        run: |
-          set -euo pipefail
-          mkdir -p "$SOURCE"
-          git -C "$SOURCE" init -q
-          git -C "$SOURCE" remote add origin "$IMMORTAL_REPO"
-          git -C "$SOURCE" -c core.autocrlf=false fetch --depth=1 origin "$IMMORTAL_COMMIT"
-          git -C "$SOURCE" -c core.autocrlf=false checkout -q --detach FETCH_HEAD
-          test "$(git -C "$SOURCE" rev-parse HEAD)" = "$IMMORTAL_COMMIT"
-          printf 'base commit: %s\n' "$(git -C "$SOURCE" rev-parse --short HEAD)"
-
-      - name: Apply validated RAX3000QY board port (hash-guarded overlay)
-        shell: bash
-        env:
-          SOURCE: ${{ runner.temp }}/source
-        run: |
-          set -euo pipefail
-          git clone --depth=1 --branch "$RAX_REF" "$RAX_REPO" "$RUNNER_TEMP/raxport"
-          cd "$RUNNER_TEMP/raxport"
-          sha256sum --strict -c input.sha256
-          python3 source-bundle/scripts/apply_port.py "$SOURCE"
-          # The port ships a forward-ported ucode Makefile that expects the
-          # 2026-04-24 upstream patch set; keep only the two uloop patches that
-          # still apply, exactly as the upstream build wrapper does.
-          ucode_patches="$SOURCE/package/utils/ucode/patches"
-          if [[ -d "$ucode_patches" ]]; then
-            for stale in "$ucode_patches"/*.patch; do
-              [[ -e "$stale" ]] || continue
-              case "$(basename -- "$stale")" in
-                110-uloop-allow-reusing-the-existing-environment.patch) ;;
-                111-uloop-add-optional-setup-callback-to-process.patch) ;;
-                *) rm -f -- "$stale" ;;
-              esac
-            done
-          fi
-
-      - name: Clone FerroOS and graft its user space into the tree
+      - name: Check out FerroOS at the requested ref
         shell: bash
         env:
           SOURCE: ${{ runner.temp }}/source
           FERRO_REF: ${{ inputs.ferroos_ref }}
         run: |
           set -euo pipefail
-          FERRO="$RUNNER_TEMP/ferroos"
-          mkdir -p "$FERRO"
-          git -C "$FERRO" init -q
-          git -C "$FERRO" remote add origin "$FERRO_REPO"
-          if git -C "$FERRO" fetch --depth=1 origin "$FERRO_REF"; then
-            git -C "$FERRO" checkout -q --detach FETCH_HEAD
-          else
+          mkdir -p "$SOURCE"
+          git -C "$SOURCE" init -q
+          git -C "$SOURCE" remote add origin "$FERRO_REPO"
+          if ! git -C "$SOURCE" -c core.autocrlf=false fetch --depth=1 origin "$FERRO_REF"; then
             printf 'ERROR: cannot fetch FerroOS ref %s\n' "$FERRO_REF" >&2
             exit 1
           fi
-          git -C "$FERRO" rev-parse HEAD | tee "$RUNNER_TEMP/ferroos-commit.txt"
-          printf 'FerroOS version: %s\n' "$(cat "$FERRO/package/zte/ferro-web/Makefile" | sed -n 's/^PKG_VERSION:=//p')"
+          git -C "$SOURCE" -c core.autocrlf=false checkout -q --detach FETCH_HEAD
+          commit=$(git -C "$SOURCE" rev-parse HEAD)
+          printf '%s\n' "$commit" | tee "$RUNNER_TEMP/ferroos-commit.txt"
+          if [[ "$FERRO_REF" == "$FERRO_PIN" && "$commit" != "$FERRO_PIN" ]]; then
+            printf 'ERROR: pinned commit drifted: %s\n' "$commit" >&2
+            exit 1
+          fi
+          version=$(sed -n 's/^PKG_VERSION:=//p' "$SOURCE/package/zte/ferro-web/Makefile")
+          printf 'FerroOS tree version: %s\n' "$version"
+          # FerroOS must be the tree we think it is: an OpenWrt 25.12 derivative
+          # with its own Rust user space and without any board of ours.
+          test -d "$SOURCE/package/zte/zte-rs"
+          test -d "$SOURCE/target/linux/qualcommax"
+          ! grep -q 'define Device/cmcc_rax3000q' "$SOURCE/target/linux/qualcommax/image/ipq50xx.mk"
+          printf 'base tree is FerroOS, board is absent as expected\n'
 
-          # ferro-apid is only selectable on whitelisted targets; add ipq50xx.
-          sed -i 's/TARGET_rtl9617c)/TARGET_rtl9617c||TARGET_qualcommax_ipq50xx)/' \
-            "$FERRO/package/zte/zte-core/Makefile"
-          # CI has no warm ~/.cargo cache, so the offline flag must go.
-          sed -i 's/--offline --locked/--locked/' "$FERRO/package/zte/zte-core/Makefile"
-          grep -q 'TARGET_qualcommax_ipq50xx' "$FERRO/package/zte/zte-core/Makefile"
-          ! grep -q -- '--offline' "$FERRO/package/zte/zte-core/Makefile"
-          git -C "$FERRO" diff --stat || true
-
-          mkdir -p "$SOURCE/package/ferroos"
-          for pkg in zte-core zte-rs ferro-web ferro-ipsec-gw ddns-scripts-alidns; do
-            cp -a "$FERRO/package/zte/$pkg" "$SOURCE/package/ferroos/$pkg"
-          done
-          ls -1 "$SOURCE/package/ferroos"
+      - name: Graft the RAX3000QY hardware port
+        shell: bash
+        env:
+          SOURCE: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/port/apply.py" "$SOURCE" "$GITHUB_WORKSPACE/port"
+          # Every grafted piece must be visible where the build will look for it.
+          grep -q 'define Device/cmcc_rax3000q' "$SOURCE/target/linux/qualcommax/image/ipq50xx.mk"
+          test -f "$SOURCE/target/linux/qualcommax/files/arch/arm64/boot/dts/qcom/ipq5018-rax3000q.dts"
+          test -f "$SOURCE/package/firmware/ipq-wifi/src/board-cmcc_rax3000q.ipq5018"
+          test -f "$SOURCE/package/firmware/ipq-wifi/src/board-cmcc_rax3000q.qcn6122"
+          test -f "$SOURCE/target/linux/qualcommax/patches-6.12/2500-mtd-spinand-ds35m1ga-qpic.patch"
+          test -f "$SOURCE/package/kernel/mac80211/patches/ath11k/949-ath11k-low-ram-rings.patch"
 
       - name: Bake Mihomo core into the image (optional)
         if: ${{ inputs.bake_mihomo == 'true' }}
@@ -186,7 +155,7 @@ jobs:
             printf 'ERROR: unexpected mihomo core size: %s bytes\n' "$bytes" >&2; exit 1; }
           ls -l "$pkg" "$pkg/files/usr/bin" "$pkg/files/etc/init.d" "$pkg/files/etc/mihomo"
 
-      - name: Brand the tree as FerroOS / RAX3000QY
+      - name: Install board defaults and brand the tree
         shell: bash
         env:
           SOURCE: ${{ runner.temp }}/source
@@ -200,15 +169,13 @@ jobs:
           python3 - <<'PY'
           import pathlib, sys
 
-          REPO = 'https://github.com/dzgogo/RAX3000QY-FerroOS-DS35M1GA'
-
-          # 1) Machine names that are settings, not the OS name: RAX3000QY.
+          # Names that describe the machine, not the OS: RAX3000QY.
           targeted = {
               'package/base-files/files/bin/config_generate': [
-                  ("hostname='ImmortalWrt'", "hostname='RAX3000QY'"),
+                  ("hostname='OpenWrt'", "hostname='RAX3000QY'"),
               ],
               'package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc': [
-                  ('"ImmortalWrt"', '"RAX3000QY"'),
+                  ('"OpenWrt"', '"RAX3000QY"'),
               ],
           }
           for rel, subs in targeted.items():
@@ -223,42 +190,20 @@ jobs:
               p.write_text(t)
               print(f'rebranded {rel}')
 
-          # 2) OS identity fallbacks in version.mk. The seed also sets every
-          #    CONFIG_VERSION_* symbol explicitly; this keeps the tree honest if
-          #    one of them is ever cleared.
+          # The default distribution name is only a fallback here: the seed sets
+          # every CONFIG_VERSION_* symbol explicitly. Keep the tree honest anyway.
           vm = pathlib.Path('include/version.mk')
           t = vm.read_text()
-          t = t.replace('https://downloads.immortalwrt.org', REPO + '/releases')
-          t = t.replace('https://github.com/immortalwrt/immortalwrt', REPO)
-          t = t.replace('https://immortalwrt.org/', REPO + '/')
-          t = t.replace('ImmortalWrt', 'FerroOS').replace('immortalwrt', 'ferroos')
+          t = t.replace('iStoreOS', 'FerroOS').replace('istoreos', 'ferroos')
           vm.write_text(t)
           print('rebranded include/version.mk')
 
-          # 3) The apk keyring ships a key named after the old distro. Rename the
-          #    file and every reference together so the apk db stays consistent.
-          for pem in pathlib.Path('package').rglob('immortalwrt-*.pem'):
-              newp = pem.with_name(pem.name.replace('immortalwrt-', 'ferroos-'))
-              pem.rename(newp)
-              print(f'renamed {pem} -> {newp.name}')
-          for p in pathlib.Path('package/system').rglob('*'):
-              if not p.is_file() or p.stat().st_size > 262144:
-                  continue
-              try:
-                  t = p.read_text()
-              except (UnicodeDecodeError, OSError):
-                  continue
-              if 'immortalwrt-' not in t:
-                  continue
-              p.write_text(t.replace('immortalwrt-25.12.pem', 'ferroos-25.12.pem'))
-              print(f'rewrote keyring reference in {p}')
-
-          # 4) Nothing we ship may still say the old name.
+          # Nothing we ship may name another distro or a third-party port repo.
           for rel in ('package/base-files/files/bin/config_generate',
                       'package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc',
                       'include/version.mk'):
               t = pathlib.Path(rel).read_text()
-              for bad in ('ImmortalWrt', 'immortalwrt'):
+              for bad in ('ImmortalWrt', 'immortalwrt', 'dzgogo', 'iStoreOS'):
                   if bad in t:
                       sys.exit(f'ERROR: {bad} still present in {rel}')
           print('branding check passed')
@@ -273,9 +218,10 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SOURCE"
-          cp "$RUNNER_TEMP/raxport/source-bundle/feeds.conf.lock" feeds.conf
+          # FerroOS' own feed list, every entry pinned to a commit so an upstream
+          # push cannot change what this build contains.
+          cp "$GITHUB_WORKSPACE/configs/feeds.pinned.conf" feeds.conf
           ./scripts/feeds update -a
-          # Every feed must be pinned as name<url>^<commit>; verify what was checked out.
           while read -r kind name location; do
             [[ -n "${kind:-}" ]] || continue
             [[ "$kind" == 'src-git' ]] || { printf 'ERROR: unexpected feed kind: %s\n' "$kind" >&2; exit 1; }
@@ -286,7 +232,7 @@ jobs:
               printf 'ERROR: feed %s drifted: %s != %s\n' "$name" "$actual" "$revision" >&2
               exit 1
             fi
-            printf 'feed %-10s ok (%s)\n' "$name" "${actual:0:12}"
+            printf 'feed %-16s ok (%s)\n' "$name" "${actual:0:12}"
           done < feeds.conf
           ./scripts/feeds install -a
           # zte-core ships its own /etc/config/socat (FerroOS `global`/`forward`
@@ -297,16 +243,20 @@ jobs:
           python3 - <<'PY'
           import pathlib, re
           p = pathlib.Path('feeds/packages/net/socat/Makefile')
-          text = p.read_text()
-          text, n = re.subn(r'^.*INSTALL_CONF.*/etc/config/socat.*\n', '', text, flags=re.M)
-          text, m = re.subn(r'define Package/socat/conffiles\n/etc/config/socat\nendef\n', '', text)
-          if n != 1 or m != 1:
-              raise SystemExit('ERROR: socat Makefile layout changed (install=%d conffiles=%d)' % (n, m))
-          p.write_text(text)
-          print('dropped /etc/config/socat from the socat package; zte-core owns it')
+          if not p.exists():
+              print('note: socat package not in the packages feed; nothing to deconflict')
+          else:
+              text = p.read_text()
+              text, n = re.subn(r'^.*INSTALL_CONF.*/etc/config/socat.*\n', '', text, flags=re.M)
+              text, m = re.subn(r'define Package/socat/conffiles\n/etc/config/socat\nendef\n', '', text)
+              if n + m == 0:
+                  print('note: stock socat ships no /etc/config/socat; nothing to deconflict')
+              else:
+                  p.write_text(text)
+                  print(f'dropped /etc/config/socat from the socat package (install={n} conffiles={m})')
           PY
 
-      - name: Configure and assert the FerroOS image profile
+      - name: Configure and assert the image profile
         shell: bash
         env:
           SOURCE: ${{ runner.temp }}/source
@@ -314,46 +264,10 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SOURCE"
-          # ImmortalWrt hard-codes LuCI into DEFAULT_PACKAGES.tweak -- both the
-          # `luci` entry and `default-settings-chn`, whose Makefile carries
-          # DEPENDS:=+luci. Defconfig therefore always re-enables LuCI. Drop both
-          # from the default list itself: ForgeUI (ferro-web) is the only UI here.
-          python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path('include/target.mk')
-          text = p.read_text()
-          old = '\tblock-mount \\\n\tdefault-settings-chn \\\n\tkmod-nf-nathelper \\\n\tluci\n'
-          new = '\tblock-mount \\\n\tkmod-nf-nathelper\n'
-          if old not in text:
-              raise SystemExit('ERROR: DEFAULT_PACKAGES.tweak block does not match; refusing to guess')
-          p.write_text(text.replace(old, new))
-          print('stripped luci + default-settings-chn from DEFAULT_PACKAGES.tweak')
-
-          # The qualcommax target force-defaults a LuCI app plus the whole USB /
-          # removable-media stack. This board has no USB or SD slot (the DTS has
-          # no dwc3/xhci/mmc node), so rewrite the whole block: keep only what the
-          # hardware actually uses, and drop automount (which drags in
-          # kmod-usb-storage*, kmod-fs-{ext4,vfat,exfat,ntfs3}, e2fsprogs,
-          # ntfs3-mount) plus losetup/kmod-usb3.
-          q = pathlib.Path('target/linux/qualcommax/Makefile')
-          qtext = q.read_text()
-          qold = ('\tkmod-usb3 kmod-usb-dwc3 kmod-usb-dwc3-qcom \\\n'
-                  '\tkmod-leds-gpio kmod-gpio-button-hotplug \\\n'
-                  '\tkmod-qca-nss-dp kmod-ath11k-ahb wpad-openssl \\\n'
-                  '\tuboot-envtools losetup \\\n'
-                  '\tautomount autocore luci-app-cpufreq')
-          qnew = ('\tkmod-leds-gpio kmod-gpio-button-hotplug \\\n'
-                  '\tkmod-qca-nss-dp kmod-ath11k-ahb wpad-openssl \\\n'
-                  '\tuboot-envtools autocore')
-          if qold not in qtext:
-              raise SystemExit('ERROR: qualcommax DEFAULT_PACKAGES block changed; refusing to guess')
-          q.write_text(qtext.replace(qold, qnew))
-          print('trimmed USB/removable-media defaults: no USB, no SD, no automount/losetup')
-          PY
           cp "$GITHUB_WORKSPACE/configs/ferroos-rax3000qy.config.seed" .config
           make defconfig
-          # LuCI must stay out even if target seeds try to pull it back in:
-          # strip every luci symbol, append explicit "not set", then re-settle.
+          # ForgeUI is the only UI: strip every LuCI symbol, append explicit
+          # "not set", then re-settle so nothing is silently re-enabled.
           python3 - <<'PY'
           import pathlib
           p = pathlib.Path('.config')
@@ -373,44 +287,47 @@ jobs:
           fail=0
           require_y() { grep -qx "CONFIG_PACKAGE_$1=y" .config || { printf 'MISSING: CONFIG_PACKAGE_%s=y\n' "$1" >&2; fail=1; }; }
           require_n() { ! grep -qx "CONFIG_PACKAGE_$1=y" .config || { printf 'UNEXPECTED: CONFIG_PACKAGE_%s=y\n' "$1" >&2; fail=1; }; }
+          require_line() { grep -qx "$1" .config || { printf 'MISSING: %s\n' "$1" >&2; fail=1; }; }
           require_y zte-core
           require_y ferro-web
           require_y ferro-ipsec-gw
           require_y rax-support
+          require_y uhttpd
+          require_y kmod-ath11k-ahb
+          require_y ath11k-firmware-ipq5018-qcn6122
+          require_y ipq-wifi-cmcc_rax3000q
+          require_y wpad-openssl
+          require_y zram-swap
           if [ "${BAKE_MIHOMO:-true}" = "true" ]; then
             require_y mihomo
           fi
-          require_y kmod-ath11k-ahb
-          require_y kmod-ath11k-smallbuffers
-          require_y ath11k-firmware-ipq5018-qcn6122
-          require_y ipq-wifi-cmcc_rax3000q
-          require_n kmod-ath11k
-          # Hardware has no USB / SD slot: these must not come back through defaults
+          # No USB host, no SD slot, no removable media: these must not come back
+          # through the target defaults.
           require_n automount
           require_n kmod-usb3
           require_n kmod-usb-storage
-          require_n kmod-usb-storage-extras
           require_n kmod-fs-ext4
-          require_n kmod-fs-exfat
           require_n kmod-fs-vfat
+          require_n kmod-fs-exfat
           require_n kmod-fs-ntfs3
           require_n e2fsprogs
           require_n losetup
           require_n luci
           require_n luci-base
-          # Top-level LuCI packages only: sub-options like
-          # PACKAGE_luci-app-passwall_INCLUDE_Xray=y are menuconfig knobs whose
-          # parent package is not built, so they must not count as LuCI present.
           luci_re='^CONFIG_(PACKAGE|DEFAULT)_luci(-[a-z0-9]+(-[a-z0-9]+)*)?=y'
           if grep -qE "$luci_re" .config; then
             printf '%s\n' 'UNEXPECTED: LuCI still selected, offending symbols:' >&2
             grep -E "$luci_re" .config >&2
             fail=1
           fi
-          grep -qx 'CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_cmcc_rax3000q=y' .config || { printf 'MISSING: device symbol\n' >&2; fail=1; }
-          grep -qx 'CONFIG_TARGET_ROOTFS_INITRAMFS=y' .config || { printf 'MISSING: initramfs\n' >&2; fail=1; }
+          require_line 'CONFIG_TARGET_qualcommax_ipq50xx_DEVICE_cmcc_rax3000q=y'
+          require_line 'CONFIG_TARGET_ROOTFS_INITRAMFS=y'
+          require_line 'CONFIG_VERSION_DIST="FerroOS"'
+          require_line 'CONFIG_VERSION_NUMBER="6.1.5"'
+          require_line 'CONFIG_VERSION_CODE="RAX3000QY"'
           (( fail == 0 )) || exit 1
-          grep -E '^CONFIG_PACKAGE_(zte-core|ferro-web|ferro-ipsec-gw|kmod-ath11k)' .config
+          grep -E '^CONFIG_PACKAGE_(zte-core|ferro-web|ferro-ipsec-gw|kmod-ath11k|ipq-wifi)' .config
+          grep -E '^CONFIG_VERSION_(DIST|NUMBER|CODE|MANUFACTURER|PRODUCT)=' .config
 
       - name: Download sources
         shell: bash
@@ -465,16 +382,16 @@ jobs:
           else
             printf '%s\n' 'WARN: no target output directory; build never reached the image stage.' >&2
           fi
-          # Branding: the shipped rootfs must not contain the upstream distro
-          # name anywhere (release files, banner, apk db, feed list, wifi SSID).
+          # The shipped rootfs must not contain another distro name or the port
+          # repo that contributed the board files.
           root="$SOURCE/build_dir/target-aarch64_cortex-a53_musl/root-qualcommax"
           if [[ -d "$root" ]]; then
-            if hits=$(grep -rIls -e 'ImmortalWrt' -e 'immortalwrt' "$root" 2>/dev/null); then
-              printf '%s\n' 'ERROR: leftover upstream distro strings in the rootfs:' >&2
+            if hits=$(grep -rIls -e 'ImmortalWrt' -e 'immortalwrt' -e 'dzgogo' "$root" 2>/dev/null); then
+              printf '%s\n' 'ERROR: leftover foreign branding in the rootfs:' >&2
               printf '%s\n' "$hits" >&2
               exit 1
             fi
-            printf '%s\n' 'branding: rootfs is clean of upstream distro strings'
+            printf '%s\n' 'branding: rootfs is clean of foreign distro/port strings'
             for want in squashfs-sysupgrade.bin squashfs-factory.ubi; do
               f=$(ls "$out"/FerroOS-qualcommax-ipq50xx-cmcc_rax3000q-"$want" 2>/dev/null || true)
               [[ -n "$f" ]] || { printf 'ERROR: expected FerroOS-prefixed image %s missing\n' "$want" >&2; ls -1 "$out" >&2; exit 1; }
@@ -485,6 +402,8 @@ jobs:
           fi
           cp "$SOURCE/.config" "$GITHUB_WORKSPACE/artifacts/config.full" 2>/dev/null || true
           cat "$RUNNER_TEMP/ferroos-commit.txt" > "$GITHUB_WORKSPACE/artifacts/ferroos-commit.txt"
+          printf 'FerroOS %s\n' "$(sed -n 's/^PKG_VERSION:=//p' "$SOURCE/package/zte/ferro-web/Makefile")" \
+            > "$GITHUB_WORKSPACE/artifacts/ferroos-version.txt"
 
       - name: Report disk usage
         if: always()
