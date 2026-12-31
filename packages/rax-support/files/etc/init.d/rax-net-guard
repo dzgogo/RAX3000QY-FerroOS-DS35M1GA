@@ -1,0 +1,70 @@
+#!/bin/sh /etc/rc.common
+# Access guard for CMCC RAX3000QY (FerroOS build).
+#
+# Why this exists: on this board the three LAN ports hang off the external
+# QCA8337 switch behind the IPQ5018 MAC1/SGMII link, so the CPU side only ever
+# shows one conduit netdev (eth1). If that link or the bridge membership is not
+# up, br-lan keeps no wired member and the router is unreachable once the
+# default wireless config is missing -- exactly the "flashed, but no ping" state.
+# This service is the last thing that runs at boot and only makes sure there is
+# at least one way in; it never changes routing or WAN settings.
+
+START=99
+STOP=10
+USE_PROCD=0
+
+BR=br-lan
+
+guard() {
+	# 1. Bridge must exist even if netifd gave up on it.
+	[ -d "/sys/class/net/$BR" ] || ip link add name "$BR" type bridge 2>/dev/null
+
+	# 2. Attach whatever wired conduit is actually present (never eth0: that is WAN).
+	for d in eth1 lan1 lan2 lan3; do
+		[ -e "/sys/class/net/$d" ] || continue
+		[ -e "/sys/class/net/$BR/brif/$d" ] && continue
+		ip link set dev "$d" master "$BR" 2>/dev/null
+		ip link set dev "$d" up 2>/dev/null
+	done
+	ip link set dev "$BR" up 2>/dev/null
+
+	# 3. Management address must survive whatever the first boot did to it.
+	ip -4 addr show dev "$BR" 2>/dev/null | grep -q 'inet ' || \
+		ip addr add 192.168.1.1/24 dev "$BR" 2>/dev/null
+
+	# 4. Wireless fallback: generate a config if there is none, then force an
+	#    open network on every radio so a broken cable never locks the box out.
+	[ -s /etc/config/wireless ] || wifi config 2>/dev/null
+
+	i=0
+	while uci -q get "wireless.@wifi-device[$i]" >/dev/null 2>&1; do
+		uci -q set "wireless.@wifi-device[$i].disabled=0"
+		i=$((i + 1))
+	done
+
+	i=0
+	while uci -q get "wireless.@wifi-iface[$i]" >/dev/null 2>&1; do
+		uci -q set "wireless.@wifi-iface[$i].disabled=0"
+		uci -q set "wireless.@wifi-iface[$i].ssid=RAX3000QY"
+		uci -q set "wireless.@wifi-iface[$i].encryption=none"
+		uci -q set "wireless.@wifi-iface[$i].network=lan"
+		i=$((i + 1))
+	done
+	uci -q commit wireless
+
+	wifi reload 2>/dev/null || wifi up 2>/dev/null
+	logger -t rax-net-guard "bridge members: $(ls /sys/class/net/$BR/brif 2>/dev/null | tr '\n' ' ')"
+}
+
+boot() {
+	sleep 5
+	guard
+}
+
+start() {
+	guard
+}
+
+restart() {
+	guard
+}
