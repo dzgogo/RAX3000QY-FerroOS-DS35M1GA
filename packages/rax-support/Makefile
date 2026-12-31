@@ -45,6 +45,20 @@ endef
 define Package/rax-support/conffiles
 /etc/config/system
 /etc/zwrt_version
+/etc/rax-support/network.default
+endef
+
+# Enable the access guard inside the image itself: the first-boot flow of this
+# base tree can leave the board without any wired bridge member, and the guard
+# is the only thing that guarantees a way back in.
+define Package/rax-support/postinst
+#!/bin/sh
+if [ -n "$${IPKG_INSTROOT}" ]; then
+	chroot "$${IPKG_INSTROOT}" /etc/init.d/rax-net-guard enable >/dev/null 2>&1 || true
+else
+	/etc/init.d/rax-net-guard enable >/dev/null 2>&1 || true
+fi
+exit 0
 endef
 
 define Package/rax-support/install
@@ -55,8 +69,11 @@ define Package/rax-support/install
 	# absence makes zte-ota fall back to the hard-coded 2.0.0 and the UI to
 	# "FerroOS 2.0".
 	$(INSTALL_CONF) ./files/etc/zwrt_version $(1)/etc/zwrt_version
+	$(INSTALL_DIR) $(1)/etc/rax-support
+	$(INSTALL_CONF) ./files/etc/rax-support/network.default $(1)/etc/rax-support/network.default
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/rax-diag $(1)/etc/init.d/rax-diag
+	$(INSTALL_BIN) ./files/etc/init.d/rax-net-guard $(1)/etc/init.d/rax-net-guard
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) ./files/usr/bin/rax-diag-loop $(1)/usr/bin/rax-diag-loop
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
