@@ -1,0 +1,108 @@
+#!/bin/sh
+# Minimal rescue console for the CMCC RAX3000QY FerroOS build.
+# Served by uhttpd at /cgi-bin/rescue. It deliberately depends on nothing but
+# busybox: no ferro-apid, no LuCI, no JS bundle. Purpose is to keep a way into
+# the box -- and to make the box report its own state -- while the graphical UI
+# is being sorted out.
+
+echo "Content-Type: text/html; charset=utf-8"
+echo
+
+esc() {
+	sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+urldecode() {
+	printf '%b' "$(echo "$1" | sed -e 's/+/ /g' -e 's/%\([0-9a-fA-F][0-9a-fA-F]\)/\\x\1/g')"
+}
+
+case "$REMOTE_ADDR" in
+	127.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
+	*)
+		echo "<h2>403</h2><p>LAN only.</p>"
+		exit 0
+		;;
+esac
+
+CMD=""
+ACTION=""
+for kv in $(echo "$QUERY_STRING" | tr '&' ' '); do
+	case "$kv" in
+		cmd=*) CMD="$(urldecode "${kv#cmd=}")" ;;
+		action=*) ACTION="$(urldecode "${kv#action=}")" ;;
+	esac
+done
+
+cat <<'HTML'
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RAX3000QY 应急控制台</title>
+<style>
+body{font-family:-apple-system,"PingFang SC",sans-serif;margin:0;padding:12px;background:#0f1115;color:#e6e6e6}
+h1{font-size:16px;margin:4px 0 10px}h2{font-size:14px;margin:16px 0 6px;color:#8ab4f8}
+pre{background:#171a21;padding:10px;border-radius:6px;overflow:auto;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-all}
+input[type=text]{width:100%;padding:8px;background:#171a21;border:1px solid #2c313c;color:#e6e6e6;border-radius:6px;font-size:13px}
+button{margin-top:8px;padding:8px 14px;background:#2563eb;color:#fff;border:0;border-radius:6px;font-size:13px}
+a{color:#8ab4f8}
+</style></head><body>
+<h1>RAX3000QY 应急控制台</h1>
+<form method="get" action="/cgi-bin/rescue">
+<input type="text" name="cmd" placeholder="输入 shell 命令，例如：logread -l 100 | tail -40">
+<button type="submit">执行</button>
+</form>
+HTML
+
+if [ -n "$ACTION" ]; then
+	echo "<h2>action: $ACTION</h2><pre>"
+	case "$ACTION" in
+		reboot) (sleep 1; reboot) & echo "rebooting..." ;;
+		wifion) wifi up 2>&1 ;;
+		wifioff) wifi down 2>&1 ;;
+		*) echo "unknown action" ;;
+	esac
+	echo "</pre>"
+fi
+
+if [ -n "$CMD" ]; then
+	echo "<h2>命令输出</h2><pre>"
+	timeout 15 sh -c "$CMD" 2>&1 | head -300 | esc
+	echo "</pre>"
+fi
+
+echo "<h2>网络</h2><pre>"
+ip -4 -o addr 2>&1 | esc
+echo
+ip route 2>&1 | esc
+echo
+echo "br-lan members: $(ls /sys/class/net/br-lan/brif 2>/dev/null | tr '\n' ' ')"
+echo "netdevs: $(ls /sys/class/net | tr '\n' ' ')"
+echo "</pre>"
+
+echo "<h2>关键进程</h2><pre>"
+for p in dnsmasq uhttpd ferro-apid wpad hostapd mihomo dropbear netifd odhcpd; do
+	printf '%-10s %s\n' "$p" "$(pidof "$p" 2>/dev/null || echo -)"
+done
+echo "</pre>"
+
+echo "<h2>无线</h2><pre>"
+if command -v iw >/dev/null 2>&1; then
+	iw dev 2>&1 | esc
+else
+	wifi status 2>&1 | esc
+fi
+echo "</pre>"
+
+echo "<h2>启动日志（最后 60 行）</h2><pre>"
+logread -l 60 2>&1 | esc
+echo "</pre>"
+
+echo "<h2>系统</h2><pre>"
+echo "uptime: $(cat /proc/uptime)"
+echo "mem: $(grep -E 'MemTotal|MemFree|MemAvailable' /proc/meminfo | tr '\n' ' ')"
+echo "root: $(df -h / 2>/dev/null | tail -n +2)"
+echo "overlay: $(mount | grep -E 'overlay|ubifs' | head -3)"
+echo "bootcount: $(cat /sys/fs/pstore 2>/dev/null; cat /etc/rax-support/bootcount 2>/dev/null)"
+echo "</pre>"
+
+echo '<p style="font-size:12px;color:#888">FerroOS · RAX3000QY · 该页面由 busybox CGI 直接提供，不依赖后台 API</p>'
+echo "</body></html>"
