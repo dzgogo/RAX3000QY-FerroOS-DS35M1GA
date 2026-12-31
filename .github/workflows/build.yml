@@ -103,6 +103,20 @@ jobs:
           ! grep -q 'define Device/cmcc_rax3000q' "$SOURCE/target/linux/qualcommax/image/ipq50xx.mk"
           printf 'base tree is FerroOS, board is absent as expected\n'
 
+      # Downloading is the only phase whose wall time is not bounded by CPU:
+      # `make download` walks the whole tree (~2000 files) and a share of the
+      # upstream mirrors is dead, so one stalled fetch used to silence the job
+      # for tens of minutes. The cache makes a rebuild of the same feeds/base
+      # mostly free of network work.
+      - name: Restore the source download cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/source/dl
+          key: dl-${{ hashFiles('configs/feeds.pinned.conf','configs/ferroos-rax3000qy.config.seed') }}-${{ env.FERRO_PIN }}
+          restore-keys: |
+            dl-${{ hashFiles('configs/feeds.pinned.conf','configs/ferroos-rax3000qy.config.seed') }}-
+            dl-
+
       - name: Graft the RAX3000QY hardware port
         shell: bash
         env:
@@ -348,12 +362,14 @@ jobs:
           # A full-tree `make download` walks every package of every feed (2000+ files,
           # most of them for targets we never build) and each item is fetched with
           # long retries; a single stalled mirror therefore blocks the step with no
-          # output for tens of minutes. Cap the prefetch instead of trusting it:
-          # anything missed here is downloaded on demand by the build itself.
-          if timeout 900 make -j8 download; then
+          # output for tens of minutes. Keep the prefetch short and non-fatal:
+          # -k keeps going past a dead mirror, the 8 min cap bounds the step, and
+          # whatever is still missing is fetched on demand by the build itself
+          # (which normally only needs the handful of sources this config uses).
+          if timeout 480 make -j8 -k download; then
             echo 'prefetch: complete'
           else
-            echo '::warning::source prefetch incomplete or capped at 15 min; the build fetches the rest on demand'
+            echo '::warning::source prefetch incomplete or capped at 8 min; the build fetches the rest on demand'
           fi
 
       - name: Build FerroOS for RAX3000QY
