@@ -1,6 +1,11 @@
 #!/bin/sh
 # First-boot board defaults for the FerroOS wrapper build on RAX3000QY.
 # Runs from /etc/init.d/boot (S10) at the very first boot, before S99 services.
+#
+# Ordering note: this file runs AFTER 13-ferro-migrate-early and
+# 95-ferro-migrate, which are written for ZTE hardware and may rewrite the
+# network section. That is why the last thing done here is putting the board's
+# own network config back; rax-net-guard then re-checks the bridge at S99.
 
 [ -n "$IPKG_INSTROOT" ] && exit 0
 
@@ -22,5 +27,14 @@ fi
 
 # The recorder is installed by this package, so nothing else enables it.
 [ -x /etc/init.d/rax-diag ] && /etc/init.d/rax-diag enable >/dev/null 2>&1
+
+# Restore the board network defaults and arm the access guard. Without this the
+# router can end up with no wired bridge member and -- because the vendor style
+# first-boot flows never create a wireless config -- no way in at all.
+if [ -f /etc/rax-support/network.default ]; then
+	cp -f /etc/rax-support/network.default /etc/config/network
+	uci -q commit network
+fi
+[ -x /etc/init.d/rax-net-guard ] && /etc/init.d/rax-net-guard enable >/dev/null 2>&1
 
 exit 0
