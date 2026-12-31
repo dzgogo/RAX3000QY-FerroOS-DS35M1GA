@@ -103,20 +103,6 @@ jobs:
           ! grep -q 'define Device/cmcc_rax3000q' "$SOURCE/target/linux/qualcommax/image/ipq50xx.mk"
           printf 'base tree is FerroOS, board is absent as expected\n'
 
-      # Downloading is the only phase whose wall time is not bounded by CPU:
-      # `make download` walks the whole tree (~2000 files) and a share of the
-      # upstream mirrors is dead, so one stalled fetch used to silence the job
-      # for tens of minutes. The cache makes a rebuild of the same feeds/base
-      # mostly free of network work.
-      - name: Restore the source download cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/source/dl
-          key: dl-${{ hashFiles('configs/feeds.pinned.conf','configs/ferroos-rax3000qy.config.seed') }}-${{ env.FERRO_PIN }}
-          restore-keys: |
-            dl-${{ hashFiles('configs/feeds.pinned.conf','configs/ferroos-rax3000qy.config.seed') }}-
-            dl-
-
       - name: Graft the RAX3000QY hardware port
         shell: bash
         env:
@@ -229,6 +215,21 @@ jobs:
                       sys.exit(f'ERROR: a blocked name is still present in {rel}')
           print('branding check passed')
           PY
+          # This unit has no optical port, so the PON WAN view is dead weight in
+          # the bundle. The route is already hidden at runtime (router.js skips
+          # it when the API reports has_pon=false), but the view is still shipped
+          # and still gzipped into the image; replace it with a stub that keeps
+          # the entry point that views/wan/index.js imports by name.
+          pon=package/zte/ferro-web/src/views/wan/pon.js
+          test -f "$pon" || { printf 'ERROR: %s is missing\n' "$pon" >&2; exit 1; }
+          grep -q 'renderPonTab' "$pon" || { printf 'ERROR: %s no longer exports renderPonTab\n' "$pon" >&2; exit 1; }
+          printf '%s\n' \
+            '// No optical port on this unit: the router never opens this tab.' \
+            '// Kept only so the dynamic import in views/wan/index.js resolves.' \
+            'export function renderPonTab() { return null; }' > "$pon"
+          printf 'pon view stub: %s bytes\n' "$(stat -c%s "$pon")"
+          test "$(stat -c%s "$pon")" -lt 400
+
           grep -n 'hostname\|ssid' package/base-files/files/bin/config_generate \
             package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc | grep -i rax3000qy
 
@@ -316,6 +317,9 @@ jobs:
           require_n ferro-ipsec-gw
           require_n strongswan
           require_y rax-support
+          # bash costs 1.0 MiB and nothing here needs it: no bash shebang, no
+          # reverse dependency. Dropped deliberately to widen the slot headroom.
+          require_n bash
           require_y uhttpd
           require_y kmod-ath11k-ahb
           require_y ath11k-firmware-ipq5018-qcn6122
@@ -352,25 +356,14 @@ jobs:
           grep -E '^CONFIG_PACKAGE_(zte-core|ferro-web|ferro-ipsec-gw|kmod-ath11k|ipq-wifi)' .config
           grep -E '^CONFIG_VERSION_(DIST|NUMBER|CODE|MANUFACTURER|PRODUCT)=' .config
 
-      - name: Prefetch sources (bounded)
+      - name: Download sources
         shell: bash
         env:
           SOURCE: ${{ runner.temp }}/source
         run: |
           set -euo pipefail
           cd "$SOURCE"
-          # A full-tree `make download` walks every package of every feed (2000+ files,
-          # most of them for targets we never build) and each item is fetched with
-          # long retries; a single stalled mirror therefore blocks the step with no
-          # output for tens of minutes. Keep the prefetch short and non-fatal:
-          # -k keeps going past a dead mirror, the 8 min cap bounds the step, and
-          # whatever is still missing is fetched on demand by the build itself
-          # (which normally only needs the handful of sources this config uses).
-          if timeout 480 make -j8 -k download; then
-            echo 'prefetch: complete'
-          else
-            echo '::warning::source prefetch incomplete or capped at 8 min; the build fetches the rest on demand'
-          fi
+          make -j8 download || make -j1 download V=s
 
       - name: Build FerroOS for RAX3000QY
         shell: bash
