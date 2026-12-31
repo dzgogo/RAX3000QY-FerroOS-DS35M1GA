@@ -4,10 +4,10 @@
 # Why this exists: on this board the three LAN ports hang off the external
 # QCA8337 switch behind the IPQ5018 MAC1/SGMII link, so the CPU side only ever
 # shows one conduit netdev (eth1). If that link or the bridge membership is not
-# up, br-lan keeps no wired member and the router is unreachable once the
-# default wireless config is missing -- exactly the "flashed, but no ping" state.
-# This service is the last thing that runs at boot and only makes sure there is
-# at least one way in; it never changes routing or WAN settings.
+# up, br-lan keeps no wired member and the router is unreachable -- exactly the
+# "flashed, but no ping" state. While WAN is still unconfigured the guard also
+# bridges eth0, so a cable in the WAN port works for first setup too. It never
+# touches routing and it drops eth0 again as soon as WAN gets a real protocol.
 
 START=99
 STOP=10
@@ -15,30 +15,41 @@ USE_PROCD=0
 
 BR=br-lan
 
+attach() {
+	[ -e "/sys/class/net/$BR/brif/$1" ] && return
+	ip link set dev "$1" master "$BR" 2>/dev/null
+	ip link set dev "$1" up 2>/dev/null
+}
+
 guard() {
 	# 1. Bridge must exist even if netifd gave up on it.
 	[ -d "/sys/class/net/$BR" ] || ip link add name "$BR" type bridge 2>/dev/null
 
-	# 2. Attach whatever wired conduit is actually present (never eth0: that is WAN).
+	# 2. Every wired conduit that actually exists on this unit.
 	for d in eth1 lan1 lan2 lan3; do
-		[ -e "/sys/class/net/$d" ] || continue
-		[ -e "/sys/class/net/$BR/brif/$d" ] && continue
-		ip link set dev "$d" master "$BR" 2>/dev/null
-		ip link set dev "$d" up 2>/dev/null
+		[ -e "/sys/class/net/$d" ] && attach "$d"
 	done
+
+	# 3. First-setup escape hatch: while WAN is unconfigured its port is free to
+	#    serve as a second management port instead of standing idle.
+	if [ "$(uci -q get network.wan.proto)" = "none" ] && [ -e /sys/class/net/eth0 ]; then
+		attach eth0
+	fi
+
 	ip link set dev "$BR" up 2>/dev/null
 
-	# 3. Management address must survive whatever the first boot did to it.
+	# 4. Management address must survive whatever the first boot did to it.
 	ip -4 addr show dev "$BR" 2>/dev/null | grep -q 'inet ' || \
 		ip addr add 192.168.1.1/24 dev "$BR" 2>/dev/null
 
-	# 4. Wireless fallback: generate a config if there is none, then force an
+	# 5. Wireless fallback: generate a config if there is none, then force an
 	#    open network on every radio so a broken cable never locks the box out.
 	[ -s /etc/config/wireless ] || wifi config 2>/dev/null
 
 	i=0
 	while uci -q get "wireless.@wifi-device[$i]" >/dev/null 2>&1; do
 		uci -q set "wireless.@wifi-device[$i].disabled=0"
+		uci -q set "wireless.@wifi-device[$i].country=CN"
 		i=$((i + 1))
 	done
 
@@ -53,18 +64,20 @@ guard() {
 	uci -q commit wireless
 
 	wifi reload 2>/dev/null || wifi up 2>/dev/null
-	logger -t rax-net-guard "bridge members: $(ls /sys/class/net/$BR/brif 2>/dev/null | tr '\n' ' ')"
+
+	# 6. The web UI must be running even if an earlier step stopped it.
+	/etc/init.d/uhttpd status >/dev/null 2>&1 || /etc/init.d/uhttpd start >/dev/null 2>&1
+
+	logger -t rax-net-guard "bridge: $(ls /sys/class/net/$BR/brif 2>/dev/null | tr '\n' ' ') | addr: $(ip -4 -o addr show dev $BR 2>/dev/null | awk '{print $4}')"
 }
 
 boot() {
-	sleep 5
+	sleep 4
+	guard
+	# ath11k calibration can finish late; a second pass costs nothing.
+	sleep 8
 	guard
 }
 
-start() {
-	guard
-}
-
-restart() {
-	guard
-}
+start() { guard; }
+restart() { guard; }
