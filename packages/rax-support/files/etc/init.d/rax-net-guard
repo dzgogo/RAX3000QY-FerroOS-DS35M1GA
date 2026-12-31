@@ -68,6 +68,14 @@ guard() {
 	# 6. The web UI must be running even if an earlier step stopped it.
 	/etc/init.d/uhttpd status >/dev/null 2>&1 || /etc/init.d/uhttpd start >/dev/null 2>&1
 
+	# 7. DHCP must be handed out on the bridge, otherwise a phone associates to
+	#    the open SSID but never receives an address and 192.168.1.1 looks dead.
+	if [ "$(uci -q get dhcp.lan.ignore)" = "1" ]; then
+		uci -q delete dhcp.lan.ignore
+		uci -q commit dhcp
+	fi
+	pidof dnsmasq >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1
+
 	logger -t rax-net-guard "bridge: $(ls /sys/class/net/$BR/brif 2>/dev/null | tr '\n' ' ') | addr: $(ip -4 -o addr show dev $BR 2>/dev/null | awk '{print $4}')"
 }
 
