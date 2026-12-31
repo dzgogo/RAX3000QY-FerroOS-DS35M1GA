@@ -78,6 +78,13 @@ define Package/rax-support/install
 	$(INSTALL_BIN) ./files/usr/bin/rax-diag-loop $(1)/usr/bin/rax-diag-loop
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/etc/uci-defaults/98-rax-support $(1)/etc/uci-defaults/98-rax-support
+	# Dependency-free rescue console: served straight by uhttpd's CGI handler, so
+	# the box stays reachable and self-reporting even if the graphical UI or its
+	# API daemon is down.
+	$(INSTALL_DIR) $(1)/www/cgi-bin
+	$(INSTALL_BIN) ./files/www/cgi-bin/rescue $(1)/www/cgi-bin/rescue
+	$(INSTALL_DIR) $(1)/www/rescue
+	$(INSTALL_DATA) ./files/www/rescue/index.html $(1)/www/rescue/index.html
 endef
 
 $(eval $(call BuildPackage,rax-support))
