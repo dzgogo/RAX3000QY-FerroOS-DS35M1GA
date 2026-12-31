@@ -37,7 +37,10 @@ CONFIG_PACKAGE_socat=y
 CONFIG_PACKAGE_ath11k-firmware-ipq5018-qcn6122=y
 CONFIG_PACKAGE_ipq-wifi-cmcc_rax3000q=y
 CONFIG_PACKAGE_wpad-openssl=y
-CONFIG_PACKAGE_bash=y
+# No script in the image uses a bash shebang and no package depends on it, so
+# the 1.0 MiB it costs buys nothing here -- that space is worth more as headroom
+# in a 48 MiB slot.
+# CONFIG_PACKAGE_bash is not set
 CONFIG_PACKAGE_curl=y
 CONFIG_PACKAGE_ca-bundle=y
 CONFIG_PACKAGE_ip-full=y
